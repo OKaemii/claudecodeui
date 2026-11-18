@@ -1336,6 +1336,63 @@ export async function readFileTimestamps(
   }
 }
 
+/**
+ * Returns the `timestamp` of the last JSONL line that `isActivity` accepts
+ * (default: any line), as an ISO string.
+ *
+ * A session's last activity is its last message. The file's modified time is
+ * not: tools append metadata lines (cost totals, tool lists, settings events)
+ * long after the last message, and a sync copies files with a new modified
+ * time. Reads backwards from the end in chunks, so long transcripts cost only
+ * their tail. Returns undefined when no accepted line has a timestamp.
+ */
+export async function readLastJsonlTimestamp(
+  filePath: string,
+  isActivity: (entry: Record<string, unknown>) => boolean = () => true,
+): Promise<string | undefined> {
+  const CHUNK = 64 * 1024;
+  let handle: fs.promises.FileHandle | undefined;
+  try {
+    handle = await fs.promises.open(filePath, 'r');
+    const { size } = await handle.stat();
+    let end = size;
+    let carry = Buffer.alloc(0);
+    while (end > 0) {
+      const start = Math.max(0, end - CHUNK);
+      const chunk = Buffer.alloc(end - start);
+      await handle.read(chunk, 0, chunk.length, start);
+      const buffer = Buffer.concat([chunk, carry]);
+      // Bytes before the first newline may be a partial line unless this chunk
+      // starts the file; keep them as bytes so a split character stays whole.
+      const firstNewline = start > 0 ? buffer.indexOf(0x0a) : -1;
+      const whole = firstNewline >= 0 ? buffer.subarray(firstNewline + 1) : buffer;
+      const lines = start > 0 && firstNewline < 0 ? [] : whole.toString('utf8').split('\n');
+      for (let i = lines.length - 1; i >= 0; i -= 1) {
+        const line = lines[i].trim();
+        if (!line) {
+          continue;
+        }
+        try {
+          const entry = JSON.parse(line) as Record<string, unknown>;
+          const timestamp = entry?.timestamp;
+          if (typeof timestamp === 'string' && !Number.isNaN(Date.parse(timestamp)) && isActivity(entry)) {
+            return new Date(timestamp).toISOString();
+          }
+        } catch {
+          // Not a JSON line; keep looking further back.
+        }
+      }
+      carry = start > 0 ? buffer.subarray(0, firstNewline >= 0 ? firstNewline : buffer.length) : Buffer.alloc(0);
+      end = start;
+    }
+    return undefined;
+  } catch {
+    return undefined;
+  } finally {
+    await handle?.close();
+  }
+}
+
 // ---------------------------
 //----------------- SESSION SYNCHRONIZER JSONL PARSING HELPERS ------------
 /**

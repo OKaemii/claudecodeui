@@ -9,6 +9,7 @@ import {
   findFilesRecursivelyCreatedAfter,
   normalizeSessionName,
   readFileTimestamps,
+  readLastJsonlTimestamp,
 } from '@/shared/utils.js';
 import type { IProviderSessionSynchronizer } from '@/shared/interfaces.js';
 
@@ -20,6 +21,11 @@ type ParsedSession = {
 
 // How much of a transcript's end is searched for Claude's title rows.
 const PROVIDER_TITLE_TAIL_BYTES = 2 * 1024 * 1024;
+
+/** A user or assistant turn: the entries that mark a session as last used. */
+function isClaudeMessage(entry: Record<string, unknown>): boolean {
+  return entry.type === 'user' || entry.type === 'assistant';
+}
 
 /**
  * Session indexer for Claude transcript artifacts.
@@ -104,6 +110,7 @@ export class ClaudeSessionSynchronizer implements IProviderSessionSynchronizer {
    */
   private async indexSession(parsed: ParsedSession, filePath: string): Promise<string | null> {
     const timestamps = await readFileTimestamps(filePath);
+    const lastMessageAt = await readLastJsonlTimestamp(filePath, isClaudeMessage);
     if (this.skipRetiredTranscript(parsed.sessionId, filePath)) {
       return null;
     }
@@ -114,7 +121,7 @@ export class ClaudeSessionSynchronizer implements IProviderSessionSynchronizer {
       parsed.projectPath,
       parsed.sessionName,
       timestamps.createdAt,
-      timestamps.updatedAt,
+      lastMessageAt ?? timestamps.updatedAt,
       filePath
     );
   }

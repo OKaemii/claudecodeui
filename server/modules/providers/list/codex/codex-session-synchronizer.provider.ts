@@ -9,6 +9,7 @@ import {
   findFilesRecursivelyCreatedAfter,
   normalizeSessionName,
   readFileTimestamps,
+  readLastJsonlTimestamp,
 } from '@/shared/utils.js';
 import type { IProviderSessionSynchronizer } from '@/shared/interfaces.js';
 
@@ -17,6 +18,12 @@ type ParsedSession = {
   projectPath: string;
   sessionName?: string;
 };
+
+/** A user or assistant message: the entries that mark a session as last used. */
+function isCodexMessage(entry: Record<string, unknown>): boolean {
+  const payload = entry.payload as { type?: unknown } | undefined;
+  return entry.type === 'response_item' && payload?.type === 'message';
+}
 
 /**
  * Session indexer for Codex transcript artifacts.
@@ -59,7 +66,7 @@ export class CodexSessionSynchronizer implements IProviderSessionSynchronizer {
         parsed.projectPath,
         parsed.sessionName,
         timestamps.createdAt,
-        timestamps.updatedAt,
+        (await readLastJsonlTimestamp(filePath, isCodexMessage)) ?? timestamps.updatedAt,
         filePath
       );
       processed += 1;
@@ -89,7 +96,7 @@ export class CodexSessionSynchronizer implements IProviderSessionSynchronizer {
       parsed.projectPath,
       parsed.sessionName,
       timestamps.createdAt,
-      timestamps.updatedAt,
+      (await readLastJsonlTimestamp(filePath, isCodexMessage)) ?? timestamps.updatedAt,
       filePath
     );
   }
