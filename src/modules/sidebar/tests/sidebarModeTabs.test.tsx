@@ -79,6 +79,6 @@ test('the section on screen keeps its place in the row', () => {
   // is the open section, so the strip has to keep showing it as pressed.
   const archive = screen.getByRole('button', { name: 'Archive only' });
   assert.equal(archive.getAttribute('aria-pressed'), 'true');
-  assert.equal(screen.queryByRole('button', { name: 'Conversations' }), null);
+  assert.equal(screen.queryByRole('button', { name: 'Projects' }), null);
   assert.ok(screen.getByRole('button', { name: 'More' }));
 });

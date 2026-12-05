@@ -18,6 +18,11 @@ import {
 
 
 const EXPANDED_PROJECTS_STORAGE_KEY = 'cloudcli-expanded-projects';
+// Rows per Conversations page, and the most `GET /sessions/recent` returns at once.
+const RECENT_CONVERSATIONS_PAGE_SIZE = 40;
+const RECENT_CONVERSATIONS_MAX_LIMIT = 100;
+// Running sessions report activity every few seconds; one re-read per burst is enough.
+const RECENT_CONVERSATIONS_RESORT_DELAY_MS = 1000;
 
 /** Read browser-local project expansion, tolerating missing or invalid storage. */
 function readExpandedProjects(): Set<string> | null {
@@ -160,7 +165,7 @@ export function useSidebarController({
   // same rows (still on screen until the first settles) from sending them again.
   const sessionIdsBeingDeletedRef = useRef<Set<string>>(new Set());
   const [showVersionModal, setShowVersionModal] = useState(false);
-  const [searchMode, setSearchMode] = useState<SidebarSearchMode>('projects');
+  const [searchMode, setSearchMode] = useState<SidebarSearchMode>('conversations');
   const [conversationResults, setConversationResults] = useState<ConversationSearchResults | null>(null);
   const [isSearching, setIsSearching] = useState(false);
   const [searchProgress, setSearchProgress] = useState<SearchProgress | null>(null);
@@ -289,17 +294,26 @@ export function useSidebarController({
     }
   }, []);
 
-  const fetchRecentConversationsPage = useCallback(async (offset: number, append: boolean) => {
+  /**
+   * Loads one page of the Conversations list. `quiet` re-reads the rows already
+   * shown (`limit` of them) without the loading state, so a live re-sort keeps
+   * the list, its scroll position and the load-more sentinel on screen.
+   */
+  const fetchRecentConversationsPage = useCallback(async (
+    offset: number,
+    append: boolean,
+    { limit = RECENT_CONVERSATIONS_PAGE_SIZE, quiet = false }: { limit?: number; quiet?: boolean } = {},
+  ) => {
     const requestSequence = ++recentConversationsSeqRef.current;
     if (append) {
       setIsLoadingMoreRecentConversations(true);
-    } else {
+    } else if (!quiet) {
       setIsRecentConversationsLoading(true);
     }
     setRecentConversationsError(false);
 
     try {
-      const response = await api.recentConversations({ limit: 40, offset });
+      const response = await api.recentConversations({ limit, offset });
       if (!response.ok) {
         throw new Error(`Failed to load recent conversations: ${response.status}`);
       }
@@ -394,8 +408,66 @@ export function useSidebarController({
     reloadRecentConversations();
   }, [debouncedSearchQuery, reloadRecentConversations, searchMode]);
 
-  // The Conversations list is only fetched when its tab opens, while `projects`
-  // is patched the moment a session is renamed from the workspace header. Fold
+  // The newest activity among the sessions in `projects`. Live `session_upserted`
+  // events move it forward whenever a conversation gets a message or one starts.
+  const latestProjectSessionActivity = useMemo(() => {
+    let latest = 0;
+    for (const project of projects) {
+      for (const session of project.sessions ?? []) {
+        const time = typeof session.lastActivity === 'string' ? Date.parse(session.lastActivity) : Number.NaN;
+        if (Number.isFinite(time) && time > latest) {
+          latest = time;
+        }
+      }
+    }
+    return latest;
+  }, [projects]);
+
+  const recentConversationsLengthRef = useRef(0);
+  useEffect(() => {
+    recentConversationsLengthRef.current = recentConversations.length;
+  }, [recentConversations.length]);
+
+  // The Conversations list is ordered by the server at fetch time, so without
+  // this it kept the order it had when its tab opened. When activity moves on,
+  // re-read the rows on screen. Throttled, not debounced: a running session
+  // reports activity every few seconds, and a debounce would never fire.
+  const seenProjectSessionActivityRef = useRef(latestProjectSessionActivity);
+  const recentConversationsResortTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  useEffect(() => {
+    if (latestProjectSessionActivity === seenProjectSessionActivityRef.current) {
+      return;
+    }
+    seenProjectSessionActivityRef.current = latestProjectSessionActivity;
+
+    // Opening the tab or clearing the search fetches a fresh list anyway.
+    if (
+      searchMode !== 'conversations'
+      || debouncedSearchQuery.length >= 2
+      || recentConversationsResortTimerRef.current
+    ) {
+      return;
+    }
+
+    recentConversationsResortTimerRef.current = setTimeout(() => {
+      recentConversationsResortTimerRef.current = null;
+      const limit = Math.min(
+        RECENT_CONVERSATIONS_MAX_LIMIT,
+        Math.max(RECENT_CONVERSATIONS_PAGE_SIZE, recentConversationsLengthRef.current),
+      );
+      void fetchRecentConversationsPage(0, false, { limit, quiet: true });
+    }, RECENT_CONVERSATIONS_RESORT_DELAY_MS);
+  }, [debouncedSearchQuery, fetchRecentConversationsPage, latestProjectSessionActivity, searchMode]);
+
+  useEffect(() => () => {
+    if (recentConversationsResortTimerRef.current) {
+      clearTimeout(recentConversationsResortTimerRef.current);
+    }
+  }, []);
+
+  // The Conversations list is fetched when its tab opens and re-read only on new
+  // activity, while `projects` is patched the moment a session is renamed from
+  // the workspace header. Fold
   // those title changes into the rows already loaded, or a header rename would
   // leave the highlighted conversation on its old name. The loaded rows are
   // returned as-is when no session carries a different custom name, so
