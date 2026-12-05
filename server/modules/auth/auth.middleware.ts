@@ -93,6 +93,16 @@ const authenticateToken = async (req, res, next) => {
       'Token verification failed:',
       error instanceof Error ? error.message : String(error),
     );
+    // Only a token that fails JWT checks is a rejected login. Any other error
+    // (the database busy or locked, say) is the server's own trouble: answer
+    // 503 without X-Auth-Error so the page keeps the session and retries,
+    // instead of logging the user out.
+    if (!(error instanceof jwt.JsonWebTokenError)) {
+      return res.status(503).json({
+        error: 'Could not check the login right now. Try again shortly.',
+        code: 'AUTH_CHECK_UNAVAILABLE',
+      });
+    }
     res.setHeader('X-Auth-Error', 'invalid-token');
     return res.status(401).json({
       error: 'Invalid token',
