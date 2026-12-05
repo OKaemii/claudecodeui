@@ -6,7 +6,7 @@ import { afterEach, beforeEach, test, vi } from 'vitest';
 import '@/modules/i18n';
 import { useChatComposerState } from '@/modules/chat/hooks/useChatComposerState';
 import { readDraftText, resetChatDrafts } from '@/shared/chatDrafts';
-import type { PermissionMode, Project, ProjectSession, SessionActivityMap } from '@/shared/types';
+import type { LLMProvider, PermissionMode, Project, ProjectSession, SessionActivityMap } from '@/shared/types';
 
 /**
  * A send with attachments waits for the upload, and the user can open another
@@ -48,7 +48,7 @@ const backgroundInA: SessionActivityMap = new Map([[
 const renderComposer = (
   initialSession: ProjectSession | null,
   processingSessions?: SessionActivityMap,
-  { isLoading = false, supportsSteering = false } = {},
+  { isLoading = false, supportsSteering = false, provider = 'claude' as LLMProvider } = {},
 ) => {
   const sent: Array<{ type: string; sessionId?: string; content?: string; anchorId?: string }> = [];
   let rerender: ((props: Props) => void) | undefined;
@@ -57,7 +57,7 @@ const renderComposer = (
       selectedProject: PROJECT,
       selectedSession: session,
       currentSessionId: session?.id ?? null,
-      provider: 'claude',
+      provider,
       permissionMode: 'default',
       cyclePermissionMode: () => undefined,
       resolvePermissionModeForProvider: () => 'default' as PermissionMode,
@@ -156,16 +156,15 @@ test('a new chat is still cleaned up once it has its session id', async () => {
 });
 
 test('a side question asked for the sending chat after a chat switch leaves the open chat alone', async () => {
-  const { view, chatSends } = renderComposer(SESSION_A, backgroundInA);
-  await act(async () => {
-    view.result.current.setInput('from a');
-    view.result.current.setAttachedFiles([new File(['a'], 'a.txt')]);
-  });
+  // A provider that asks before sending over background work (Claude does
+  // not). Text only: such a provider's side question takes no images.
+  const { view, chatSends } = renderComposer(SESSION_A, backgroundInA, { provider: 'codex' });
+  await act(async () => { view.result.current.setInput('from a'); });
   await act(async () => { void submit(view); });
+  assert.ok(view.result.current.backgroundSendPrompt, 'the background-work dialog asks about the send');
+  // The user switches chats and types there while the dialog is open.
   await act(async () => { view.rerender({ session: SESSION_B }); });
   await act(async () => { view.result.current.setInput('typed in b'); });
-  await release(pendingUploads, { attachments: [{ id: 'asset-a' }] });
-  assert.ok(view.result.current.backgroundSendPrompt, 'the background-work dialog asks about the send');
   await act(async () => { view.result.current.resolveBackgroundSendPrompt('sideQuestion'); });
 
   assert.deepEqual(chatSends(), [], 'a side question is not a turn');

@@ -90,7 +90,30 @@ type ActiveSession = {
    * it; the caller then falls back to an ordinary next turn.
    */
   steerInput: SteerInput | null;
+  /**
+   * Runs a new turn in this process while it is held open for background work,
+   * the way the terminal CLI takes a new prompt without stopping that work.
+   * Returns null when the process cannot take one (see `continueInHeldProcess`
+   * in queryClaudeSDK); the caller then starts a new process as before.
+   */
+  continueTurn: ContinueTurn | null;
 };
+
+/** A new turn handed to a process held open for background work. */
+type ContinueTurnRequest = {
+  promptMessages: unknown[];
+  writer: ClaudeRuntimeWriter;
+  /** The options the new turn was asked to run with, already mapped for the SDK. */
+  sdkOptions: AnyRecord;
+};
+
+/**
+ * Resolves to null when the process cannot take the turn, else to a handle
+ * whose `settled` resolves once that turn has been reported complete (or its
+ * process has ended). Wrapped in an object because an async function would
+ * otherwise wait out the whole turn before returning.
+ */
+type ContinueTurn = (request: ContinueTurnRequest) => Promise<{ settled: Promise<void> } | null>;
 
 /** What a steered message carries: its text, attachments, and the id it is tracked by. */
 type SteerRequest = {
@@ -477,6 +500,7 @@ export function mapCliOptionsToSDK(options: AnyRecord = {}) {
  * @param {Object} writer - WebSocket writer for reconnect support
  * @param {Function} releaseInput - Closes the held stdin stream so the CLI can exit
  * @param {Function} steerInput - Pushes a user message into the running turn
+ * @param {Function} continueTurn - Runs a new turn in this process while it is held for background work
  */
 function addSession(
   sessionId: string,
@@ -484,6 +508,7 @@ function addSession(
   writer: ClaudeRuntimeWriter | null = null,
   releaseInput: (() => void) | null = null,
   steerInput: SteerInput | null = null,
+  continueTurn: ContinueTurn | null = null,
 ) {
   const existing = activeSessions.get(sessionId);
   // A different live instance under the same key means an earlier run was
@@ -532,6 +557,7 @@ function addSession(
     // Re-registered mid-run once the provider session id lands; keep the
     // steer entry point like the closer below.
     steerInput: steerInput || carried?.steerInput || null,
+    continueTurn: continueTurn || carried?.continueTurn || null,
   };
   // Re-registered mid-run once the provider session id lands; keep the closer.
   const effectiveReleaseInput = releaseInput || carried?.releaseInput || null;
@@ -1157,10 +1183,33 @@ async function loadMcpConfig(cwd: string | undefined): Promise<AnyRecord | null>
 async function queryClaudeSDK(
   command: string,
   options: AnyRecord = {},
-  ws: ClaudeRuntimeWriter,
+  initialWriter: ClaudeRuntimeWriter,
   context: ProviderRuntimeContext,
 ): Promise<void> {
   const { sessionId, sessionSummary } = options;
+  // Everything this run emits goes through `ws`, which forwards to the writer
+  // of the chat run currently using this process. That is this call's own
+  // writer until a later message is sent while the process is held for
+  // background work: that message runs here as a new turn (see
+  // `continueInHeldProcess`), and its chat run's writer takes over.
+  let currentWriter = initialWriter;
+  const ws: ClaudeRuntimeWriter = {
+    send: (data: unknown) => currentWriter.send(data),
+    get setSessionId() {
+      const writer = currentWriter;
+      return writer.setSessionId ? (id: string) => writer.setSessionId!(id) : undefined;
+    },
+    get updateWebSocket() {
+      const writer = currentWriter;
+      return writer.updateWebSocket ? (rawWs: unknown) => writer.updateWebSocket!(rawWs) : undefined;
+    },
+    get userId() {
+      return currentWriter.userId;
+    },
+    get isWebSocketWriter() {
+      return currentWriter.isWebSocketWriter;
+    },
+  };
   // Callers pass the stable app session id; the SDK only understands the
   // provider-native id recorded on the session row.
   // An edit of the very first prompt has nothing to resume, so this run starts
@@ -1225,12 +1274,14 @@ async function queryClaudeSDK(
   let reportedContextWindow: number | null = getReportedClaudeContextWindow(providerSessionId) ?? null;
   let mainThreadModel: string | null = null;
   let lastSentTokenBudget: TokenBudget | null = null;
-
-  // A new turn supersedes any earlier one still holding this session's process
-  // open, so held runs cannot stack up across a conversation.
-  if (sessionKey()) {
-    releaseHeldSession(sessionKey()!);
-  }
+  // Set while a turn handed over by `continueInHeldProcess` is running here;
+  // called once that turn is reported complete or the process ends.
+  let continuedTurnSettled: (() => void) | null = null;
+  const settleContinuedTurn = () => {
+    const settle = continuedTurnSettled;
+    continuedTurnSettled = null;
+    settle?.();
+  };
 
   // Closes the held stdin, going through the activeSessions entry so
   // `inputReleased` is set accurately for `askSideQuestion`'s own check —
@@ -1352,6 +1403,23 @@ async function queryClaudeSDK(
     // `result`. The message list is reusable, but each query attempt needs its
     // own stream because an async generator cannot be replayed once consumed.
     const promptMessages = await buildPromptMessages(command, options.images, options.files, options.cwd);
+
+    if (sessionKey()) {
+      // An earlier run may still hold this session's process open for
+      // background work. Like the terminal CLI, run this message as a new turn
+      // in that process, so the work keeps going and still reports back.
+      const held = getSession(sessionKey()!);
+      const continued = held?.continueTurn
+        ? await held.continueTurn({ promptMessages, writer: ws, sdkOptions })
+        : null;
+      if (continued) {
+        await continued.settled;
+        return;
+      }
+      // The held process cannot take it (a rewind, another folder or tool
+      // set): this turn supersedes it, so held runs cannot stack up.
+      releaseHeldSession(sessionKey()!);
+    }
 
     sdkOptions.hooks = {
       Notification: [{
@@ -1547,9 +1615,122 @@ async function queryClaudeSDK(
       });
     }
 
+    const runningQuery = queryInstance;
+
+    // Whether this process is idle between turns, held open only for its
+    // background work, and still able to read a new message.
+    const canContinueInHeldProcess = () => {
+      const entry = sessionKey() ? getSession(sessionKey()!) : undefined;
+      return Boolean(
+        heldForBackgroundWork
+        && turnCompleteSent
+        && !continuedTurnSettled
+        && pendingSteerIds.size === 0
+        && !abortedSessionIds.has(sessionKey()!)
+        && entry
+        && entry.instance === runningQuery
+        && entry.status === 'active'
+        && !entry.inputReleased
+      );
+    };
+
+    // Takes a message sent while this process is held for background work and
+    // runs it here as a new turn, instead of the new run stopping this process
+    // (and the work) to start its own. The new run's writer takes over this
+    // run's output; the returned promise settles when the turn is reported
+    // complete. Returns null, changing nothing, when the process cannot take
+    // the turn as it was asked for.
+    const continueInHeldProcess: ContinueTurn = async ({ promptMessages: nextPrompt, writer, sdkOptions: nextOptions }) => {
+      if (!canContinueInHeldProcess() || nextPrompt.length === 0) {
+        return null;
+      }
+      // A rewind needs a fresh resume, and the folder and tool set are fixed
+      // when a process starts.
+      if (
+        nextOptions.resumeSessionAt
+        || nextOptions.cwd !== sdkOptions.cwd
+        || JSON.stringify(nextOptions.allowedTools ?? null) !== JSON.stringify(sdkOptions.allowedTools ?? null)
+        || JSON.stringify(nextOptions.disallowedTools ?? null) !== JSON.stringify(sdkOptions.disallowedTools ?? null)
+      ) {
+        return null;
+      }
+      // Model, permission mode and effort can change between turns in the
+      // terminal CLI too (/model, Shift+Tab, /effort); apply them live.
+      const changesModel = nextOptions.model !== sdkOptions.model;
+      const nextPermissionMode = nextOptions.permissionMode ?? 'default';
+      const changesPermissionMode = nextPermissionMode !== (sdkOptions.permissionMode ?? 'default');
+      const nextUltracode = Boolean(nextOptions.settings?.ultracode);
+      const changesEffort = nextOptions.effort !== sdkOptions.effort
+        || nextUltracode !== Boolean(sdkOptions.settings?.ultracode);
+      if (
+        (changesModel && !runningQuery.setModel)
+        || (changesPermissionMode && !runningQuery.setPermissionMode)
+        || (changesEffort && !runningQuery.applyFlagSettings)
+      ) {
+        return null;
+      }
+      try {
+        if (changesModel) {
+          await runningQuery.setModel!(nextOptions.model);
+          sdkOptions.model = nextOptions.model;
+        }
+        if (changesPermissionMode) {
+          await runningQuery.setPermissionMode!(nextPermissionMode);
+          sdkOptions.permissionMode = nextPermissionMode;
+        }
+        if (changesEffort) {
+          await runningQuery.applyFlagSettings!({
+            effortLevel: nextOptions.effort ?? null,
+            ultracode: nextUltracode,
+            ...(nextUltracode ? { enableWorkflows: true } : {}),
+          });
+          sdkOptions.effort = nextOptions.effort;
+          sdkOptions.settings = { ...(sdkOptions.settings || {}), ultracode: nextUltracode };
+        }
+      } catch (error) {
+        console.warn(`[Claude SDK] Could not apply the new turn's settings to the held process for session ${sessionKey()}; starting a new one:`, (error as Error)?.message || error);
+        return null;
+      }
+      // The awaits above gave the process time to end or report back.
+      if (!canContinueInHeldProcess()) {
+        return null;
+      }
+
+      const previousWriter = currentWriter;
+      currentWriter = writer;
+      if (capturedSessionId) {
+        writer.setSessionId?.(capturedSessionId);
+      }
+      turnCompleteSent = false;
+      assistantBudgetSent = false;
+      // The turn is active; the idle ceiling is re-armed when it ends.
+      if (idleReleaseTimer) {
+        clearTimeout(idleReleaseTimer);
+        idleReleaseTimer = null;
+      }
+      const settled = new Promise<void>((resolve) => { continuedTurnSettled = resolve; });
+      // Tracked like a steered message: a background task reporting in first
+      // ends its own turn, and that `result` must not end this one.
+      for (const message of nextPrompt) {
+        const messageId = crypto.randomUUID();
+        pendingSteerIds.add(messageId);
+        if (!pushPromptMessage({ ...(message as AnyRecord), uuid: messageId })) {
+          pendingSteerIds.delete(messageId);
+          if (message === nextPrompt[0]) {
+            // Nothing reached the process: hand everything back unchanged.
+            currentWriter = previousWriter;
+            turnCompleteSent = true;
+            continuedTurnSettled = null;
+            return null;
+          }
+        }
+      }
+      return { settled };
+    };
+
     // Track the query instance for abort capability
     if (sessionKey()) {
-      addSession(sessionKey()!, queryInstance, ws, releasePromptStream, steerIntoTurn);
+      addSession(sessionKey()!, queryInstance, ws, releasePromptStream, steerIntoTurn, continueInHeldProcess);
     }
 
     // Settles a turn whose `result` has arrived: tells the client the turn is
@@ -1568,6 +1749,7 @@ async function queryClaudeSDK(
           sessionName: sessionSummary,
           stopReason: 'completed'
         });
+        settleContinuedTurn();
       } else if (heldForBackgroundWork && !abortPending && !stillOutstanding) {
         // A result after the turn already reported complete means the work we
         // held the process open for has finished and pushed a follow-up turn
@@ -1637,7 +1819,7 @@ async function queryClaudeSDK(
       if (message.session_id && !capturedSessionId) {
 
         capturedSessionId = message.session_id;
-        addSession(sessionKey()!, queryInstance, ws, releasePromptStream, steerIntoTurn);
+        addSession(sessionKey()!, queryInstance, ws, releasePromptStream, steerIntoTurn, continueInHeldProcess);
 
         // Set session ID on writer
         if (ws.setSessionId && typeof ws.setSessionId === 'function') {
@@ -1753,9 +1935,11 @@ async function queryClaudeSDK(
       // nothing will ever push the `result` the release below waits for, and
       // the process would sit until the idle ceiling. Release it here. A
       // completed task is different: the CLI relays its result in a turn of
-      // its own, which closing stdin now would cut short.
+      // its own, which closing stdin now would cut short. Not while a turn sent
+      // into the held process is running: its own `result` decides the hold.
       if (
         heldForBackgroundWork
+        && turnCompleteSent
         && message.type === 'system'
         && message.subtype === 'task_notification'
         && message.status === 'stopped'
@@ -1877,6 +2061,8 @@ async function queryClaudeSDK(
       steerFollowUpTimer = null;
     }
     releasePromptStream();
+    // A turn handed to this process is over once the process is.
+    settleContinuedTurn();
   }
 }
 

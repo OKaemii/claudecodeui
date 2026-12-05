@@ -11,7 +11,7 @@ import {
   queryClaudeSDK,
   stopClaudeSDKTask,
 } from '@/modules/providers/list/claude/claude-runtime.provider.js';
-import type { NormalizedMessage, ProviderRuntimeContext } from '@/shared/types.js';
+import type { AnyRecord, NormalizedMessage, ProviderRuntimeContext } from '@/shared/types.js';
 
 /**
  * The runtime keeps the CLI's stdin open after a turn's `result` while the
@@ -31,6 +31,12 @@ type Scripted = {
   stopped: string[];
   /** When set, stop_task is recorded but never answered. */
   stopHangs: boolean;
+  /** Every message the runtime wrote to the CLI's stdin, in order. */
+  stdin: AnyRecord[];
+  /** Models set on the live process with `setModel`, in order. */
+  modelsSet: Array<string | undefined>;
+  /** Whether `createQuery` was ever called for this CLI. */
+  started: () => boolean;
 };
 
 /** A stand-in for the SDK query: yields what the test emits, and reads the held prompt to notice its release. */
@@ -38,7 +44,10 @@ function createScriptedQuery(): { createQuery: NonNullable<ProviderRuntimeContex
   const queue: Array<Record<string, unknown> | null> = [];
   let wake: (() => void) | null = null;
   let released = false;
+  let started = false;
   const stopped: string[] = [];
+  const stdin: AnyRecord[] = [];
+  const modelsSet: Array<string | undefined> = [];
 
   const script: Scripted = {
     emit: (message) => { queue.push(message); wake?.(); },
@@ -46,11 +55,17 @@ function createScriptedQuery(): { createQuery: NonNullable<ProviderRuntimeContex
     released: () => released,
     stopped,
     stopHangs: false,
+    stdin,
+    modelsSet,
+    started: () => started,
   };
 
   const createQuery: NonNullable<ProviderRuntimeContext['createQuery']> = ({ prompt }) => {
+    started = true;
     void (async () => {
-      for await (const _message of prompt) { /* the CLI reads its stdin */ }
+      for await (const message of prompt) {
+        stdin.push(message as AnyRecord);
+      }
       released = true;
     })();
 
@@ -75,6 +90,7 @@ function createScriptedQuery(): { createQuery: NonNullable<ProviderRuntimeContex
         stopped.push(taskId);
         if (script.stopHangs) await new Promise(() => {});
       },
+      setModel: async (model?: string) => { modelsSet.push(model); },
     });
   };
 
@@ -254,10 +270,12 @@ test('an agent that ran in the foreground and settled before the result does not
   });
 });
 
-test('a new turn stops the tasks the held process still has going before letting it go', async () => {
+test('a new turn the held process cannot take stops its tasks before letting it go', async () => {
   // Two runs on one session, each with its own scripted CLI: the first is
-  // held for a background agent, the second is the user's next message.
+  // held for a background agent, the second is the user's next message, run
+  // in another folder — which a process cannot change, so it takes a new one.
   const cwd = await mkdtemp(path.join(os.tmpdir(), 'claude-runtime-hold-'));
+  const otherCwd = await mkdtemp(path.join(os.tmpdir(), 'claude-runtime-hold-other-'));
   const first = createScriptedQuery();
   const second = createScriptedQuery();
   const sent: NormalizedMessage[] = [];
@@ -286,8 +304,8 @@ test('a new turn stops the tasks the held process still has going before letting
     // superseded process would live on next to the new one for as long as
     // the agent runs. The stop has to reach it before stdin ends, because the
     // SDK drops control requests written to an ended stdin.
-    const secondRun = queryClaudeSDK('Continue', { sessionId: SESSION_ID, cwd }, writer as never, { ...context, createQuery: second.createQuery });
-    await settle();
+    const secondRun = queryClaudeSDK('Continue', { sessionId: SESSION_ID, cwd: otherCwd }, writer as never, { ...context, createQuery: second.createQuery });
+    await waitFor(() => first.script.released());
     assert.deepEqual(first.script.stopped, ['a1'], 'the held process is told to stop its agent');
     assert.equal(first.script.released(), true, 'and is then let go');
     assert.deepEqual(second.script.stopped, [], 'the new process is untouched');
@@ -302,13 +320,16 @@ test('a new turn stops the tasks the held process still has going before letting
     assert.deepEqual(listClaudeSDKBackgroundWork(), []);
   } finally {
     await rm(cwd, { recursive: true, force: true });
+    await rm(otherCwd, { recursive: true, force: true });
   }
 });
 
 test('a held process is still let go when stopping its tasks throws', async () => {
   // Stopping is best effort; a stop that throws on the spot must not keep the
-  // held process alive or take the new turn down with it.
+  // held process alive or take the new turn down with it. The new turn runs in
+  // another folder, so the held process cannot take it.
   const cwd = await mkdtemp(path.join(os.tmpdir(), 'claude-runtime-hold-'));
+  const otherCwd = await mkdtemp(path.join(os.tmpdir(), 'claude-runtime-hold-other-'));
   const first = createScriptedQuery();
   const second = createScriptedQuery();
   const sent: NormalizedMessage[] = [];
@@ -337,8 +358,8 @@ test('a held process is still let go when stopping its tasks throws', async () =
     await waitFor(() => sent.some((message) => message.kind === 'complete'));
     assert.equal(first.script.released(), false, 'the first process is held for its agent');
 
-    const secondRun = queryClaudeSDK('Continue', { sessionId: SESSION_ID, cwd }, writer as never, { ...context, createQuery: second.createQuery });
-    await settle();
+    const secondRun = queryClaudeSDK('Continue', { sessionId: SESSION_ID, cwd: otherCwd }, writer as never, { ...context, createQuery: second.createQuery });
+    await waitFor(() => first.script.released());
     assert.equal(first.script.released(), true, 'the held process is let go anyway');
 
     first.script.end();
@@ -348,6 +369,144 @@ test('a held process is still let go when stopping its tasks throws', async () =
     second.script.end();
     await secondRun;
     assert.equal(second.script.released(), true, 'the new turn ran to completion');
+  } finally {
+    await rm(cwd, { recursive: true, force: true });
+    await rm(otherCwd, { recursive: true, force: true });
+  }
+});
+
+/**
+ * Starts a run held open for a background agent, as the first half of the
+ * tests below: a first chat run whose turn is over while its agent runs.
+ */
+async function startHeldRun(cwd: string) {
+  const first = createScriptedQuery();
+  const second = createScriptedQuery();
+  const firstSent: NormalizedMessage[] = [];
+  const secondSent: NormalizedMessage[] = [];
+  const firstWriter = { send: (message: NormalizedMessage) => { firstSent.push(message); }, userId: null };
+  const secondWriter = { send: (message: NormalizedMessage) => { secondSent.push(message); }, userId: null };
+  const sessions = new ClaudeSessionsProvider({ getLiveRunStartTime: () => null });
+  const context: Omit<ProviderRuntimeContext, 'createQuery'> = {
+    resolveProviderSessionId: () => null,
+    resolveResumeModel: async () => undefined,
+    getProviderModels: async () => CLAUDE_PREDEFINED_MODELS as never,
+    normalizeMessage: (raw, sessionId) => sessions.normalizeMessage(raw, sessionId),
+    isProviderInstalled: async () => true,
+  };
+
+  const firstRun = queryClaudeSDK('start an agent', { sessionId: SESSION_ID, cwd }, firstWriter as never, { ...context, createQuery: first.createQuery });
+  await settle();
+  first.script.emit(init());
+  first.script.emit(toolUse('toolu_agent', 'Agent', { prompt: 'sleep 90', subagent_type: 'general-purpose', run_in_background: true }));
+  first.script.emit(taskStarted('a1', 'toolu_agent', 'local_agent'));
+  first.script.emit(ack('toolu_agent', 'Async agent launched successfully.', { status: 'async_launched', agentId: 'a1' }));
+  first.script.emit(result());
+  await waitFor(() => firstSent.some((message) => message.kind === 'complete'));
+  assert.equal(first.script.released(), false, 'the first process is held for its agent');
+
+  const sendNext = (options: AnyRecord = {}) => queryClaudeSDK(
+    'what is 2+2',
+    { sessionId: SESSION_ID, cwd, ...options },
+    secondWriter as never,
+    { ...context, createQuery: second.createQuery },
+  );
+  return { first, second, firstSent, secondSent, firstRun, sendNext };
+}
+
+const completes = (sent: NormalizedMessage[]) => sent.filter((message) => message.kind === 'complete').length;
+const echo = (uuid: string) => ({
+  type: 'user', session_id: NATIVE_ID, parent_tool_use_id: null, isReplay: true, uuid,
+  message: { role: 'user', content: 'what is 2+2' },
+});
+const answer = (text: string) => ({
+  type: 'assistant', session_id: NATIVE_ID, parent_tool_use_id: null,
+  message: { role: 'assistant', content: [{ type: 'text', text }] },
+});
+
+test('a message sent while the process is held runs as a new turn in it, and the background work keeps going', async () => {
+  const cwd = await mkdtemp(path.join(os.tmpdir(), 'claude-runtime-hold-'));
+  try {
+    const { first, second, firstSent, secondSent, firstRun, sendNext } = await startHeldRun(cwd);
+
+    const nextRun = sendNext();
+    await waitFor(() => first.script.stdin.length === 2);
+    assert.equal(second.script.started(), false, 'no second CLI is started');
+    assert.deepEqual(first.script.stopped, [], 'the agent is not stopped');
+    assert.equal(first.script.released(), false, 'and its process is not let go');
+    const written = first.script.stdin[1];
+    assert.deepEqual(written.message, { role: 'user', content: 'what is 2+2' });
+    assert.equal(written.priority, undefined, 'a turn of its own, not a steer into one');
+
+    // The CLI runs it as a new turn; its output goes to the new chat run.
+    first.script.emit(init());
+    first.script.emit(echo(String(written.uuid)));
+    first.script.emit(answer('4'));
+    first.script.emit(result());
+    await nextRun;
+    assert.equal(completes(secondSent), 1, 'the new chat run is reported complete');
+    assert.ok(secondSent.some((message) => message.kind === 'text' && message.content === '4'));
+    assert.equal(completes(firstSent), 1, 'the first chat run hears nothing more');
+    assert.deepEqual(listClaudeSDKBackgroundWork().map((entry) => entry.tasks.map((task) => task.taskId)), [['a1']]);
+    assert.equal(first.script.released(), false, 'still held for the agent');
+
+    // The agent reports back as it would have without the new turn.
+    first.script.emit(taskNotification('a1', 'toolu_agent', 'completed'));
+    first.script.emit(result());
+    await waitFor(() => first.script.released());
+    first.script.end();
+    await firstRun;
+    assert.deepEqual(listClaudeSDKBackgroundWork(), []);
+  } finally {
+    await rm(cwd, { recursive: true, force: true });
+  }
+});
+
+test('a background task reporting in before the new message is read does not end the new turn', async () => {
+  const cwd = await mkdtemp(path.join(os.tmpdir(), 'claude-runtime-hold-'));
+  try {
+    const { first, secondSent, firstRun, sendNext } = await startHeldRun(cwd);
+
+    const nextRun = sendNext();
+    await waitFor(() => first.script.stdin.length === 2);
+    // The CLI was already relaying the agent's result in a turn of its own.
+    first.script.emit(taskNotification('a1', 'toolu_agent', 'completed'));
+    first.script.emit(result());
+    await settle();
+    assert.equal(completes(secondSent), 0, 'the new turn has not run yet');
+    assert.equal(first.script.released(), false, 'stdin stays open for it');
+
+    first.script.emit(init());
+    first.script.emit(echo(String(first.script.stdin[1].uuid)));
+    first.script.emit(result());
+    await nextRun;
+    assert.equal(completes(secondSent), 1);
+    await waitFor(() => first.script.released());
+    first.script.end();
+    await firstRun;
+  } finally {
+    await rm(cwd, { recursive: true, force: true });
+  }
+});
+
+test('a model picked for the new turn is set on the held process', async () => {
+  const cwd = await mkdtemp(path.join(os.tmpdir(), 'claude-runtime-hold-'));
+  try {
+    const { first, second, secondSent, firstRun, sendNext } = await startHeldRun(cwd);
+
+    const nextRun = sendNext({ model: 'haiku' });
+    await waitFor(() => first.script.stdin.length === 2);
+    assert.deepEqual(first.script.modelsSet, ['haiku']);
+    assert.equal(second.script.started(), false);
+
+    first.script.emit(echo(String(first.script.stdin[1].uuid)));
+    first.script.emit(result());
+    await nextRun;
+    assert.equal(completes(secondSent), 1);
+    first.script.emit(taskNotification('a1', 'toolu_agent', 'stopped'));
+    await waitFor(() => first.script.released());
+    first.script.end();
+    await firstRun;
   } finally {
     await rm(cwd, { recursive: true, force: true });
   }

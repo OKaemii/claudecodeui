@@ -102,6 +102,8 @@ type ChatComposerProps = {
   supportsSideQuestions?: boolean;
   /** Whether the provider can take a message into a running turn; gates the send menu's Steer row the same way `supportsSideQuestions` gates its row. */
   supportsSteering?: boolean;
+  /** Whether a message sent during background work leaves that work running (Claude runs it as a new turn in the process that holds the work); the send menu then offers a plain Send instead of the red "Send anyway". */
+  sendKeepsBackgroundWork?: boolean;
   /** Messages sent into the running turn that the agent has not read yet, each shown as a card above the composer until its echo lands in the transcript. */
   pendingSteers?: PendingSteer[];
   attachedFiles: File[];
@@ -186,6 +188,7 @@ export default function ChatComposer({
   onSendMenuChoice,
   supportsSideQuestions,
   supportsSteering = false,
+  sendKeepsBackgroundWork = false,
   pendingSteers = NO_PENDING_STEERS,
   attachedFiles,
   onRemoveAttachment,
@@ -582,6 +585,7 @@ export default function ChatComposer({
                 canAbortSession={canAbortSession}
                 supportsSideQuestions={supportsSideQuestions}
                 supportsSteering={supportsSteering}
+                sendKeepsBackgroundWork={sendKeepsBackgroundWork}
                 sendByCtrlEnter={sendByCtrlEnter}
                 onSelect={(choice) => {
                   if (choice === 'stop') {

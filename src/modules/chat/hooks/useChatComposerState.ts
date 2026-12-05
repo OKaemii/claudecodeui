@@ -1446,13 +1446,17 @@ export function useChatComposerState({
         });
       }
 
-      // A new turn replaces the CLI process a session's background work runs
-      // under: the agents, workflows and commands it still has going are
-      // stopped, or finish where nothing is listening. Sending is the user's
-      // call, but not one to make for them — and queueing behind the work,
-      // which the server holds until it finishes, is the safe alternative.
+      // For a provider whose new turn replaces the CLI process a session's
+      // background work runs under, the agents, workflows and commands it
+      // still has going are stopped, or finish where nothing is listening.
+      // Sending is the user's call, but not one to make for them — and
+      // queueing behind the work, which the server holds until it finishes,
+      // is the safe alternative. Claude is not asked: the server runs the
+      // message as a new turn in the process that holds the work, as the
+      // terminal CLI does, so nothing is stopped. A choice made in the send
+      // menu (Queue) still applies to it.
       const backgroundActivity = processingSessionsRef.current?.get(targetSessionId);
-      if (backgroundActivity?.background) {
+      if (backgroundActivity?.background && (submitOptions?.presetBackgroundChoice || provider !== 'claude')) {
         const work = ownBackgroundTasks(backgroundActivity.tasks ?? [])
           .map((task) => describeBackgroundTask(task, t));
         const choice = submitOptions?.presetBackgroundChoice ?? await askBeforeSendingOverBackgroundWork(work);

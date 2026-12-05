@@ -117,6 +117,32 @@ test('while only background work runs the menu offers Queue, Side question and t
   assert.match(sendAnyway.textContent ?? '', /Send now; this stops the background work/);
 });
 
+test('when a send leaves the background work running, the last row is a plain Send that Enter takes', () => {
+  const onSelect = vi.fn<(choice: SendMenuChoice) => void>();
+  render(
+    <ComposerSendMenu
+      state="background"
+      hasInput
+      supportsSideQuestions
+      sendKeepsBackgroundWork
+      onSelect={onSelect}
+    />,
+  );
+  const menu = open();
+
+  const rows = items(menu);
+  const send = rows[rows.length - 1];
+  assert.match(send.textContent ?? '', /^Send/);
+  assert.doesNotMatch(send.textContent ?? '', /Send anyway/);
+  assert.match(send.textContent ?? '', /Send now; the background work keeps running/);
+  assert.ok(!looksDestructive(send), 'nothing is stopped, so it is not drawn red');
+  assert.equal(hintOf(send), '↵', 'Enter sends');
+  assert.equal(hintOf(item(menu, 'Queue')), null);
+
+  fireEvent.click(send);
+  assert.deepEqual(onSelect.mock.calls, [['send']]);
+});
+
 test('without input, Queue and Side question are disabled while a turn is written, and Stop stays enabled', () => {
   const { onSelect } = renderMenu('responding', false);
   const menu = open();

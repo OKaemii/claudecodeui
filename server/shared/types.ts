@@ -934,9 +934,15 @@ export type ProviderRuntimeContext = {
   // 0.3.311): no caller here reads the resolved value, and widening it keeps
   // this structural type assignable from both the real `query()` (whose
   // return type is the SDK's own `Query`) and a test's scripted stand-in.
+  // The three setters change a live process between turns, when a message is
+  // sent into a process held open for background work with another model,
+  // permission mode or effort. Optional so a test stand-in can leave them out.
   createQuery?: (input: { prompt: AsyncIterable<unknown>; options: AnyRecord }) => AsyncIterable<unknown> & {
     interrupt(): Promise<unknown>;
     stopTask?(taskId: string): Promise<void>;
+    setModel?(model?: string): Promise<void>;
+    setPermissionMode?(mode: string): Promise<void>;
+    applyFlagSettings?(settings: AnyRecord): Promise<void>;
   };
 };
 

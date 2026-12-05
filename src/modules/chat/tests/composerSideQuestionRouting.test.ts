@@ -7,7 +7,7 @@ import '@/modules/i18n';
 import { useChatComposerState } from '@/modules/chat/hooks/useChatComposerState';
 import { clearQueuedMessage } from '@/shared/chatDrafts';
 import type * as ChatDrafts from '@/shared/chatDrafts';
-import type { PermissionMode, Project, ProjectSession, SessionActivityMap } from '@/shared/types';
+import type { LLMProvider, PermissionMode, Project, ProjectSession, SessionActivityMap } from '@/shared/types';
 
 /**
  * The send menu's choices and `/btw` route through the composer state:
@@ -71,10 +71,11 @@ type ComposerState = ReturnType<typeof useChatComposerState> & {
 
 type AddedRow = { type?: string; content?: unknown };
 
-const render = ({ isLoading, processingSessions, supportsSideQuestions = true }: {
+const render = ({ isLoading, processingSessions, supportsSideQuestions = true, provider = 'claude' }: {
   isLoading: boolean;
   processingSessions: SessionActivityMap;
   supportsSideQuestions?: boolean;
+  provider?: LLMProvider;
 }) => {
   const sent: Frame[] = [];
   const added: AddedRow[] = [];
@@ -86,7 +87,7 @@ const render = ({ isLoading, processingSessions, supportsSideQuestions = true }:
       selectedProject: PROJECT,
       selectedSession: SESSION,
       currentSessionId: SESSION.id,
-      provider: 'claude',
+      provider,
       permissionMode: 'default',
       cyclePermissionMode: () => undefined,
       resolvePermissionModeForProvider: () => 'default' as PermissionMode,
@@ -182,7 +183,8 @@ for (const [name, state] of [
 }
 
 test('Side question in the background-work dialog sends one chat.side_question on the current model, and nothing else', async () => {
-  const { view, of, types } = render({ isLoading: false, processingSessions: backgroundOnly });
+  // A provider that asks before sending over background work (Claude does not).
+  const { view, of, types } = render({ isLoading: false, processingSessions: backgroundOnly, provider: 'codex' });
   await act(async () => { view.result.current.setInput('hello'); });
 
   let pending!: Promise<void>;

@@ -7,15 +7,16 @@ import '@/modules/i18n';
 import { useChatComposerState } from '@/modules/chat/hooks/useChatComposerState';
 import { clearQueuedMessage, readQueuedMessage } from '@/shared/chatDrafts';
 import type * as ChatDrafts from '@/shared/chatDrafts';
-import type { BackgroundSendChoice, PermissionMode, Project, ProjectSession, SessionActivityMap } from '@/shared/types';
+import type { BackgroundSendChoice, LLMProvider, PermissionMode, Project, ProjectSession, SessionActivityMap } from '@/shared/types';
 
 /**
  * A session whose turn has ended with background work still running keeps
- * its composer usable — but a new turn replaces the CLI process that work
- * runs under, so the work is stopped or finishes where nothing listens. The
- * composer says so and asks before sending: send anyway, queue the message
- * until the work finishes (the server holds it while the work runs), or
- * cancel.
+ * its composer usable. For a provider whose new turn replaces the CLI process
+ * that work runs under, the work is stopped or finishes where nothing listens,
+ * so the composer says so and asks before sending: send anyway, queue the
+ * message until the work finishes (the server holds it while the work runs),
+ * or cancel. Claude is not asked: its server runs the message as a new turn in
+ * the process that holds the work, as the terminal CLI does.
  */
 
 const { appendQueuedMessage } = vi.hoisted(() => ({ appendQueuedMessage: vi.fn() }));
@@ -52,14 +53,15 @@ const backgroundOnly: SessionActivityMap = new Map([[
 
 const uploads = () => vi.mocked(fetch).mock.calls.filter(([url]) => String(url).includes('/api/assets/files'));
 
-const render = (processingSessions: SessionActivityMap) => {
+// The prompt is for a provider whose new turn replaces the work's process.
+const render = (processingSessions: SessionActivityMap, provider: LLMProvider = 'codex') => {
   const sent: Array<{ type: string }> = [];
   const view = renderHook(() =>
     useChatComposerState({
       selectedProject: PROJECT,
       selectedSession: SESSION,
       currentSessionId: SESSION.id,
-      provider: 'claude',
+      provider,
       permissionMode: 'default',
       cyclePermissionMode: () => undefined,
       resolvePermissionModeForProvider: () => 'default' as PermissionMode,
@@ -206,6 +208,16 @@ test('a second submit while the prompt is open neither opens another prompt nor 
     await first;
   });
   assert.equal(sends().length, 0, 'exactly zero sends');
+});
+
+test('a Claude session with background work sends without asking, since the work keeps running', async () => {
+  const { view, sends } = render(backgroundOnly, 'claude');
+  await act(async () => { view.result.current.setInput('hello'); });
+  await act(async () => { await view.result.current.handleSubmit({ preventDefault: () => undefined } as never); });
+
+  assert.equal(view.result.current.backgroundSendPrompt, null);
+  assert.equal(sends().length, 1);
+  assert.equal(appendQueuedMessage.mock.calls.length, 0, 'and nothing is queued');
 });
 
 test('a session with nothing in the background sends without asking', async () => {

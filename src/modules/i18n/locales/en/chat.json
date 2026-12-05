@@ -309,6 +309,10 @@
     "sendAnyway": {
       "label": "Send anyway",
       "description": "Send now; this stops the background work"
+    },
+    "send": {
+      "label": "Send",
+      "descriptionBackground": "Send now; the background work keeps running"
     }
   },
   "shell": {

@@ -350,8 +350,10 @@ test('a superseded run\'s late task-stopped notification does not release the ru
   // activeSessions entry by session key alone, so a notification that
   // reaches the *stale* run after a new turn has taken the session over
   // released the *new* run's stdin instead of (at most) the stale run's own
-  // already-resolved closer.
+  // already-resolved closer. The new turn runs in another folder, which the
+  // held process cannot take, so it supersedes the held run.
   const cwd = await mkdtemp(path.join(os.tmpdir(), 'claude-side-question-hold-'));
+  const otherCwd = await mkdtemp(path.join(os.tmpdir(), 'claude-side-question-hold-other-'));
   const first = createScriptedQuery();
   const second = createScriptedQuery();
   const writer = { send: () => {}, userId: null };
@@ -370,7 +372,7 @@ test('a superseded run\'s late task-stopped notification does not release the ru
 
     // A new turn supersedes the held one directly: its process is let go at
     // once, and the map entry under the session key now belongs to it.
-    const secondRun = queryClaudeSDK('continue', { sessionId: SESSION_ID, cwd }, writer as never, makeContext(second.createQuery));
+    const secondRun = queryClaudeSDK('continue', { sessionId: SESSION_ID, cwd: otherCwd }, writer as never, makeContext(second.createQuery));
     await waitFor(() => first.script.released());
     assert.equal(first.script.released(), true, 'the superseded process is let go');
 
@@ -393,6 +395,7 @@ test('a superseded run\'s late task-stopped notification does not release the ru
     await secondRun;
   } finally {
     await rm(cwd, { recursive: true, force: true });
+    await rm(otherCwd, { recursive: true, force: true });
   }
 });
 
