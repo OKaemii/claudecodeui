@@ -232,9 +232,18 @@ const notificationChannels = [
     // 20 s. Each run reports its end once at the source, and receivers dedupe
     // on the event id, so every run is sent.
     bypassesDedupe: true,
+    // Integrations still get the `run.cancelled` lifecycle event.
+    sendsUserCancellations: true,
     send: ({ userId, event }) => webhookNotificationsService.sendForEvent({ userId, event })
   }
 ];
+
+// An aborted run was always stopped by the person (the Stop button, or a new
+// message that interrupts the run), so telling them about it is noise on any
+// device. Only channels that opt in with `sendsUserCancellations` get it.
+function isUserCancellation(event) {
+  return event.code === 'run.stopped' && event.meta?.stopReason === 'aborted';
+}
 
 function notifyUserIfEnabled({ userId, event }) {
   if (!userId || !event) {
@@ -247,10 +256,14 @@ function notifyUserIfEnabled({ userId, event }) {
     return;
   }
   const duplicate = isDuplicate(normalizedEvent);
+  const userCancellation = isUserCancellation(normalizedEvent);
 
   const payload = buildNotificationPayload(normalizedEvent);
   for (const channel of notificationChannels) {
     if ((duplicate && !channel.bypassesDedupe) || !channel.isEnabled(preferences)) {
+      continue;
+    }
+    if (userCancellation && !channel.sendsUserCancellations) {
       continue;
     }
     Promise.resolve(channel.send({ userId, event: normalizedEvent, payload })).catch((err) => {

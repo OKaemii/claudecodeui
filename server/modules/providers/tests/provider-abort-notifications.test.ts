@@ -18,6 +18,7 @@ import {
 import {
   registerDesktopNotificationClient,
   unregisterDesktopNotificationClient,
+  webhookNotificationsService,
 } from '@/modules/notifications/index.js';
 import {
   abortClaudeSDKSession,
@@ -31,12 +32,14 @@ import type { ProviderRuntimeContext } from '@/shared/index.js';
 
 /**
  * A run the user cancels must be reported as stopped/aborted, never as a
- * failure, and Codex must report it at all. Every notification channel (Web
- * Push, desktop, webhooks) receives the same event, so these watch the desktop
- * channel: a registered fake desktop client records each payload it is sent.
+ * failure, and Codex must report it at all. A registered fake desktop client
+ * records each notification payload. A cancellation is the person's own action,
+ * so it pops no notification; only the webhook channel still receives its
+ * lifecycle event, which a stand-in for the webhook sender records.
  */
 
 type DesktopPayload = { body: string; data: { code: string; provider: string; sessionId: string | null } };
+type LifecycleEventRecord = { code: string; sessionId: string | null; meta?: { stopReason?: string } };
 
 const findEnvKey = (name: string) =>
   Object.keys(process.env).find((key) => key.toLowerCase() === name.toLowerCase()) || name;
@@ -59,15 +62,30 @@ async function waitFor(condition: () => boolean, label: string, timeoutMs = 10_0
   }
 }
 
-/** Isolated DB + one user whose desktop channel is on, with a fake desktop client attached. */
+/**
+ * Isolated DB + one user whose desktop channel is on, with a fake desktop
+ * client attached. `events` gets every lifecycle event handed to the webhook
+ * channel, which receives cancellations too.
+ */
 async function withDesktopListener(
-  runTest: (context: { userId: number; payloads: DesktopPayload[]; binDir: string }) => Promise<void>,
+  runTest: (context: {
+    userId: number;
+    payloads: DesktopPayload[];
+    events: LifecycleEventRecord[];
+    binDir: string;
+  }) => Promise<void>,
 ): Promise<void> {
   const previousDatabasePath = process.env.DATABASE_PATH;
   const pathKey = findEnvKey('PATH');
   const previousPath = process.env[pathKey];
   const temporaryDirectory = await mkdtemp(path.join(os.tmpdir(), 'provider-abort-notifications-'));
   const payloads: DesktopPayload[] = [];
+  const events: LifecycleEventRecord[] = [];
+  const originalSendForEvent = webhookNotificationsService.sendForEvent;
+  webhookNotificationsService.sendForEvent = ({ event }) => {
+    events.push(event as unknown as LifecycleEventRecord);
+    return Promise.resolve(null);
+  };
   const fakeSocket = {
     OPEN: 1,
     readyState: 1,
@@ -89,8 +107,9 @@ async function withDesktopListener(
       events: { actionRequired: true, stop: true, error: true },
     });
     registerDesktopNotificationClient({ userId, deviceId: 'test-device', ws: fakeSocket });
-    await runTest({ userId, payloads, binDir: temporaryDirectory });
+    await runTest({ userId, payloads, events, binDir: temporaryDirectory });
   } finally {
+    webhookNotificationsService.sendForEvent = originalSendForEvent;
     unregisterDesktopNotificationClient(fakeSocket);
     closeConnection();
     process.env[pathKey] = previousPath;
@@ -123,7 +142,24 @@ async function installFakeCli(binDir: string, name: string, firstLine: object, e
   await chmod(commandPath, 0o755);
 }
 
-const CURSOR_FIRST_LINE = { type: 'system', subtype: 'init', session_id: 'cursor-native-1' };
+/**
+ * A cancelled run ends as exactly one stopped/aborted event (never a failure),
+ * and pops no notification: the person pressed Stop themselves.
+ */
+function assertReportedAsCancelled(
+  { payloads, events }: { payloads: DesktopPayload[]; events: LifecycleEventRecord[] },
+  sessionId: string,
+): void {
+  assert.deepEqual(payloads, [], 'a cancellation pops no notification');
+  assert.deepEqual(
+    events.map((event) => [event.code, event.meta?.stopReason]),
+    [['run.stopped', 'aborted']],
+    `events sent: ${JSON.stringify(events)}`,
+  );
+  assert.equal(events[0].sessionId, sessionId);
+}
+
+const CURSOR_FIRST_LINE ={ type: 'system', subtype: 'init', session_id: 'cursor-native-1' };
 
 function createWriter(userId: number) {
   const writer = {
@@ -138,7 +174,7 @@ function createWriter(userId: number) {
 }
 
 test('cursor: a cancelled run is reported as stopped/aborted, not as a failure', async () => {
-  await withDesktopListener(async ({ userId, payloads, binDir }) => {
+  await withDesktopListener(async ({ userId, payloads, events, binDir }) => {
     await installFakeCli(binDir, 'cursor-agent', CURSOR_FIRST_LINE, null);
     const sessionId = 'cursor-abort-session';
     const writer = createWriter(userId);
@@ -150,10 +186,7 @@ test('cursor: a cancelled run is reported as stopped/aborted, not as a failure',
     assert.equal(cursorRuntime.abort(sessionId), true);
     await settled;
 
-    const codes = payloads.map((payload) => payload.data.code);
-    assert.deepEqual(codes, ['run.stopped'], `notifications sent: ${JSON.stringify(payloads)}`);
-    assert.match(payloads[0].body, /aborted$/);
-    assert.equal(payloads[0].data.sessionId, sessionId);
+    assertReportedAsCancelled({ payloads, events }, sessionId);
   });
 });
 
@@ -232,7 +265,7 @@ async function waitForOpenCodePrompt(logPath: string): Promise<void> {
 }
 
 test('opencode: a stopped turn is reported as stopped/aborted', async () => {
-  await withOpenCodeEnvironment(() => withDesktopListener(async ({ userId, payloads, binDir }) => {
+  await withOpenCodeEnvironment(() => withDesktopListener(async ({ userId, payloads, events, binDir }) => {
     // The turn runs until it is stopped.
     const logPath = await installFakeOpenCode(binDir, { newSessionId: 'ses_abort', steps: [{ type: 'hang' }] });
     const sessionId = 'opencode-abort-session';
@@ -244,9 +277,7 @@ test('opencode: a stopped turn is reported as stopped/aborted', async () => {
     assert.equal(await opencodeRuntime.abort(sessionId), true);
     await run;
 
-    assert.deepEqual(payloads.map((payload) => payload.data.code), ['run.stopped'], `notifications sent: ${JSON.stringify(payloads)}`);
-    assert.match(payloads[0].body, /aborted$/);
-    assert.equal(payloads[0].data.sessionId, sessionId);
+    assertReportedAsCancelled({ payloads, events }, sessionId);
   }));
 });
 
@@ -291,7 +322,7 @@ function createAbortableThread(mode: 'throws' | 'yields'): Thread {
 
 for (const mode of ['throws', 'yields'] as const) {
   test(`codex: a cancelled run is reported as stopped/aborted (stream ${mode} after abort)`, async (t) => {
-    await withDesktopListener(async ({ userId, payloads }) => {
+    await withDesktopListener(async ({ userId, payloads, events }) => {
       t.mock.method(Codex.prototype, 'startThread', () => createAbortableThread(mode));
       const sessionId = `codex-abort-session-${mode}`;
       const writer = createWriter(userId);
@@ -303,9 +334,7 @@ for (const mode of ['throws', 'yields'] as const) {
       assert.equal(await codexRuntime.abort(sessionId), true);
       await run;
 
-      assert.deepEqual(payloads.map((payload) => payload.data.code), ['run.stopped'], `notifications sent: ${JSON.stringify(payloads)}`);
-      assert.match(payloads[0].body, /aborted$/);
-      assert.equal(payloads[0].data.sessionId, sessionId);
+      assertReportedAsCancelled({ payloads, events }, sessionId);
     });
   });
 }
@@ -376,7 +405,7 @@ function createInterruptibleQuery(
 
 for (const mode of ['throws', 'ends'] as const) {
   test(`claude: a cancelled run is reported as stopped/aborted (stream ${mode} on interrupt)`, async () => {
-    await withDesktopListener(async ({ userId, payloads, binDir }) => {
+    await withDesktopListener(async ({ userId, payloads, events, binDir }) => {
       const sessionId = `claude-abort-session-${mode}`;
       const writer = createWriter(userId);
       const run = queryClaudeSDK('hello', { sessionId, cwd: binDir }, writer as never, {
@@ -388,9 +417,7 @@ for (const mode of ['throws', 'ends'] as const) {
       assert.equal(await abortClaudeSDKSession(sessionId), true);
       await run;
 
-      assert.deepEqual(payloads.map((payload) => payload.data.code), ['run.stopped'], `notifications sent: ${JSON.stringify(payloads)}`);
-      assert.match(payloads[0].body, /aborted$/);
-      assert.equal(payloads[0].data.sessionId, sessionId);
+      assertReportedAsCancelled({ payloads, events }, sessionId);
     });
   });
 }

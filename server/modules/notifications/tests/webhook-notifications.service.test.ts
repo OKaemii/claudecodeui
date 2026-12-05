@@ -282,8 +282,42 @@ test('runs of one session that end the same way inside the dedupe window each re
         ['run.cancelled', 'run.cancelled', 'run.completed', 'run.completed', 'run.failed', 'run.failed'],
       );
       assert.equal(new Set(bodies.map((body) => body.id)).size, 6);
-      // Web Push and desktop keep their 20 s window.
-      assert.deepEqual(desktopCodes, ['run.stopped', 'run.stopped', 'run.failed']);
+      // Web Push and desktop keep their 20 s window, and skip the cancelled runs.
+      assert.deepEqual(desktopCodes, ['run.stopped', 'run.failed']);
+    } finally {
+      unregisterDesktopNotificationClient(desktopSocket);
+      await receiver.close();
+    }
+  });
+});
+
+test('a run the person cancelled reaches the webhook but not desktop', async () => {
+  await withDatabase(async (userId) => {
+    const receiver = await startReceiver();
+    const desktopReasons: string[] = [];
+    const desktopSocket = {
+      OPEN: 1,
+      readyState: 1,
+      send: (message: string) => {
+        desktopReasons.push(JSON.parse(message).payload.body);
+      },
+      close: () => {},
+    } as unknown as WebSocket;
+    try {
+      notificationPreferencesDb.updatePreferences(userId, { channels: { desktop: true } });
+      registerDesktopNotificationClient({ userId, deviceId: 'cancel-device', ws: desktopSocket });
+      webhookNotificationsService.saveConfig(userId, { url: receiver.url, allowHttp: true });
+
+      notifyRunStopped({ userId, provider: 'claude', sessionId: 'cancel-1', stopReason: 'aborted' });
+      notifyRunStopped({ userId, provider: 'claude', sessionId: 'cancel-2', stopReason: 'completed' });
+
+      await waitForHits(receiver, 2);
+      await webhookNotificationsService.waitForIdle();
+      assert.deepEqual(
+        receiver.hits.map((hit) => JSON.parse(hit.body).type).sort(),
+        ['run.cancelled', 'run.completed'],
+      );
+      assert.deepEqual(desktopReasons, ['Claude: completed']);
     } finally {
       unregisterDesktopNotificationClient(desktopSocket);
       await receiver.close();

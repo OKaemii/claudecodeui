@@ -17,6 +17,9 @@ export {
   sendDesktopNotification,
   unregisterDesktopNotificationClient,
 } from '@/modules/notifications/services/desktop-notification-clients.service.js';
+// webhookNotificationsService: used by provider tests to record the lifecycle
+// events the webhook channel receives (cancellations reach only that channel).
+export { webhookNotificationsService } from '@/modules/notifications/services/webhook-notifications.service.js';
 export { handleDesktopNotificationsConnection } from '@/modules/notifications/websocket/desktop-notifications-websocket.service.js';
 // getPublicKey: used by Settings to expose the Web Push subscription key.
 export { getPublicKey } from './vapid-keys.service.js';
