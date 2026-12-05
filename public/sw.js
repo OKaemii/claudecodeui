@@ -92,9 +92,24 @@ self.addEventListener('push', event => {
   };
 
   event.waitUntil(
-    self.registration.showNotification(payload.title || 'CloudCLI', options)
+    isShownInFocusedTab(payload.data?.sessionId).then(shown => {
+      if (shown) return;
+      return self.registration.showNotification(payload.title || 'CloudCLI', options);
+    })
   );
 });
+
+// True when a focused, visible tab of the app is already showing what the push
+// is about: that session's page, or any page for a push with no session.
+async function isShownInFocusedTab(sessionId) {
+  const clientList = await self.clients.matchAll({ type: 'window', includeUncontrolled: true });
+  return clientList.some(client => {
+    if (!client.focused || client.visibilityState !== 'visible') return false;
+    if (!sessionId) return true;
+    const path = new URL(client.url).pathname.replace(/\/+$/, '');
+    return path === `${BASE_PATH}/session/${sessionId}`;
+  });
+}
 
 // Notification click event
 self.addEventListener('notificationclick', event => {
