@@ -369,10 +369,14 @@ export function useChatRealtimeHandlers({
       }
 
       // A user message on the live stream is a steered message the agent just
-      // read (the turn's own prompt is never echoed); the composer drops its
-      // card if it is one of its own.
+      // read, or the prompt of a turn the server started from the queue; the
+      // composer drops its card if it is one of its own steered messages.
       if (sid && msg.kind === 'text' && msg.role === 'user' && typeof msg.id === 'string') {
         onSteerOutcome?.(sid, msg.id, 'delivered');
+        // A queued prompt opens a turn this page did not start; show it busy.
+        if (msg.id.startsWith('local_queued_')) {
+          onSessionProcessing?.(sid);
+        }
       }
 
       // --- UI side effects for specific kinds ---

@@ -311,3 +311,77 @@ test('startRun rejects a second concurrent run for the same session', async () =
     assert.ok(third);
   });
 });
+
+test('a run the server starts streams to the page that ran the previous turn', async () => {
+  await withIsolatedDatabase(() => {
+    sessionsDb.createAppSession('app-run-7', 'claude', '/workspace/demo');
+    const page = new FakeConnection();
+    chatRunRegistry.startRun({
+      appSessionId: 'app-run-7',
+      provider: 'claude',
+      providerSessionId: null,
+      connection: page,
+      userId: null,
+    });
+    chatRunRegistry.completeRun('app-run-7', { exitCode: 0 });
+    page.frames = [];
+
+    const queued = chatRunRegistry.startRun({
+      appSessionId: 'app-run-7',
+      provider: 'claude',
+      providerSessionId: null,
+      connection: null,
+      userId: null,
+    });
+    assert.ok(queued);
+    queued.writer.send({ kind: 'text', role: 'user', content: 'queued words', sessionId: 'app-run-7', provider: 'claude', id: 'local_queued_x', timestamp: '2026-01-01T00:00:00.000Z' });
+
+    assert.equal(page.frames.length, 1);
+    assert.equal(page.frames[0].content, 'queued words');
+  });
+});
+
+test('a run the server starts streams to a page that opened the idle session', async () => {
+  await withIsolatedDatabase(() => {
+    sessionsDb.createAppSession('app-run-8', 'claude', '/workspace/demo');
+    const page = new FakeConnection();
+    const closedPage = new FakeConnection();
+    chatRunRegistry.watchSession('app-run-8', page);
+    chatRunRegistry.watchSession('app-run-8', closedPage);
+    closedPage.readyState = 3;
+
+    const run = chatRunRegistry.startRun({
+      appSessionId: 'app-run-8',
+      provider: 'claude',
+      providerSessionId: null,
+      connection: null,
+      userId: null,
+    });
+    assert.ok(run);
+    run.writer.sendComplete({ exitCode: 0 });
+
+    assert.equal(page.frames.length, 1);
+    assert.equal(closedPage.frames.length, 0);
+  });
+});
+
+test('a page that disconnected gets no later run', async () => {
+  await withIsolatedDatabase(() => {
+    sessionsDb.createAppSession('app-run-9', 'claude', '/workspace/demo');
+    const page = new FakeConnection();
+    chatRunRegistry.watchSession('app-run-9', page);
+    chatRunRegistry.forgetConnection(page);
+
+    const run = chatRunRegistry.startRun({
+      appSessionId: 'app-run-9',
+      provider: 'claude',
+      providerSessionId: null,
+      connection: null,
+      userId: null,
+    });
+    assert.ok(run);
+    run.writer.sendComplete({ exitCode: 0 });
+
+    assert.equal(page.frames.length, 0);
+  });
+});

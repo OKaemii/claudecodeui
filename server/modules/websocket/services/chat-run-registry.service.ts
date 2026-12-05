@@ -1,6 +1,7 @@
 import { sessionsDb } from '@/modules/database/index.js';
 import { ChatSessionWriter } from '@/modules/websocket/services/chat-session-writer.service.js';
 import { broadcastSessionUpserted } from '@/modules/websocket/services/session-upsert-broadcast.service.js';
+import { WS_OPEN_STATE } from '@/modules/websocket/services/websocket-state.service.js';
 import type {
   LLMProvider,
   NormalizedMessage,
@@ -65,6 +66,40 @@ const MAX_BUFFERED_EVENTS_PER_RUN = 5000;
  * path all consult it instead of asking each provider runtime individually.
  */
 const runs = new Map<string, ChatRun>();
+
+/**
+ * Sockets that have the session open, keyed by app session id, kept apart from
+ * any one run. A run the server starts on its own (a queued or scheduled
+ * message) has no socket of its own, so it starts with this audience instead;
+ * without it the page that queued the message saw nothing until a refresh.
+ */
+const audiences = new Map<string, Set<RealtimeClientConnection>>();
+
+function rememberAudience(appSessionId: string, connection: RealtimeClientConnection): void {
+  let audience = audiences.get(appSessionId);
+  if (!audience) {
+    audience = new Set();
+    audiences.set(appSessionId, audience);
+  }
+  audience.add(connection);
+}
+
+/** Returns the session's open sockets, dropping closed ones as it goes. */
+function openAudience(appSessionId: string): RealtimeClientConnection[] {
+  const audience = audiences.get(appSessionId);
+  if (!audience) {
+    return [];
+  }
+  for (const connection of audience) {
+    if (connection.readyState !== WS_OPEN_STATE) {
+      audience.delete(connection);
+    }
+  }
+  if (audience.size === 0) {
+    audiences.delete(appSessionId);
+  }
+  return Array.from(audience);
+}
 
 /**
  * Answers whether a completed run must stay registered a while longer. Set by
@@ -276,8 +311,33 @@ export const chatRunRegistry = {
       decorateOutboundEvent: (message) => decorateAndRecordEvent(run, message),
     });
 
+    for (const connection of openAudience(input.appSessionId)) {
+      run.writer.updateWebSocket(connection);
+    }
+    if (input.connection) {
+      rememberAudience(input.appSessionId, input.connection);
+    }
+
     runs.set(input.appSessionId, run);
     return run;
+  },
+
+  /**
+   * Records a socket that has the session open, so the session's next run
+   * streams to it even when the server starts that run itself.
+   */
+  watchSession(appSessionId: string, connection: RealtimeClientConnection): void {
+    rememberAudience(appSessionId, connection);
+  },
+
+  /** Removes a closed socket from every session's audience. */
+  forgetConnection(connection: RealtimeClientConnection): void {
+    for (const [appSessionId, audience] of audiences) {
+      audience.delete(connection);
+      if (audience.size === 0) {
+        audiences.delete(appSessionId);
+      }
+    }
   },
 
   getRun(appSessionId: string): ChatRun | undefined {
@@ -318,6 +378,7 @@ export const chatRunRegistry = {
    * `lastSeq` with `chat.subscribe`.
    */
   attachConnection(appSessionId: string, connection: RealtimeClientConnection): boolean {
+    rememberAudience(appSessionId, connection);
     const run = runs.get(appSessionId);
     if (!run) {
       return false;
@@ -377,5 +438,6 @@ export const chatRunRegistry = {
    */
   clearAll(): void {
     runs.clear();
+    audiences.clear();
   },
 };
