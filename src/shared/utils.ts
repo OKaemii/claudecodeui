@@ -271,6 +271,16 @@ export const getPageTitle = (
 export const isSkillCommand = (command: SlashCommand): boolean =>
   command.type === 'skill' || command.metadata?.type === 'skill';
 
+/**
+ * Whether the composer sends a slash command to the provider as an ordinary
+ * message instead of running it through CloudCLI's `/api/commands/execute`:
+ * provider skills, and the provider CLI's own commands (`type: 'native'`,
+ * such as Claude Code's `/compact`). Picking one from the menu inserts it so
+ * arguments can be added before sending.
+ */
+export const isPassThroughCommand = (command: SlashCommand): boolean =>
+  isSkillCommand(command) || command.type === 'native';
+
 // ---------------------------
 
 //----------------- QUICK SETTINGS PANEL ------------

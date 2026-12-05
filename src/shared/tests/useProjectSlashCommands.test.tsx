@@ -15,11 +15,15 @@ import type { Project } from '@/shared/types';
 
 const listCommands = vi.fn();
 const listSkills = vi.fn();
+const listNativeCommands = vi.fn();
 
 vi.mock('@/shared/api', () => ({
   api: {
     commands: { list: (...args: unknown[]) => listCommands(...args) },
-    providers: { skills: (...args: unknown[]) => listSkills(...args) },
+    providers: {
+      skills: (...args: unknown[]) => listSkills(...args),
+      nativeCommands: (...args: unknown[]) => listNativeCommands(...args),
+    },
   },
 }));
 
@@ -34,7 +38,51 @@ const jsonResponse = (body: unknown, ok = true) => ({ ok, json: async () => body
 beforeEach(() => {
   listCommands.mockReset();
   listSkills.mockReset();
+  listNativeCommands.mockReset();
+  listNativeCommands.mockResolvedValue(jsonResponse({ success: true, data: { commands: [] } }));
   vi.spyOn(console, 'error').mockImplementation(() => undefined);
+});
+
+test("adds the provider CLI's own commands after the built-ins, except names CloudCLI already uses", async () => {
+  listCommands.mockResolvedValue(jsonResponse({
+    builtIn: [{ name: '/clear', description: 'Clear' }],
+    custom: [{ name: '/deploy', description: 'Deploy it' }],
+  }));
+  listSkills.mockResolvedValue(jsonResponse({ data: { skills: [] } }));
+  listNativeCommands.mockResolvedValue(jsonResponse({
+    success: true,
+    data: {
+      commands: [
+        { name: 'compact', description: 'Free up context', argumentHint: '<instructions>', aliases: [] },
+        { name: 'clear', description: 'Start a new session', argumentHint: '', aliases: ['reset'] },
+      ],
+    },
+  }));
+
+  const { useProjectSlashCommands } = await import('@/shared/hooks/useProjectSlashCommands');
+  const { result } = renderHook(() => useProjectSlashCommands(project, 'claude'));
+
+  await waitFor(() => assert.equal(result.current.commands.length, 3));
+  assert.deepEqual(
+    result.current.commands.map((command) => [command.name, command.type]),
+    [['/clear', 'built-in'], ['/compact', 'native'], ['/deploy', 'custom']],
+  );
+  assert.equal(result.current.commands[1].namespace, 'native');
+  assert.deepEqual(listNativeCommands.mock.calls[0], ['claude']);
+});
+
+test("a failed native-commands request leaves the rest of the list and no error flag", async () => {
+  listCommands.mockResolvedValue(jsonResponse({ builtIn: [{ name: '/help' }], custom: [] }));
+  listSkills.mockResolvedValue(jsonResponse({ data: { skills: [] } }));
+  listNativeCommands.mockRejectedValue(new Error('network down'));
+
+  const { useProjectSlashCommands } = await import('@/shared/hooks/useProjectSlashCommands');
+  const { result } = renderHook(() => useProjectSlashCommands(project, 'claude'));
+
+  await waitFor(() => assert.equal(result.current.isLoading, false));
+  await waitFor(() => assert.equal(listNativeCommands.mock.calls.length, 1));
+  assert.deepEqual(result.current.commands.map((command) => command.name), ['/help']);
+  assert.equal(result.current.error, false);
 });
 
 test('assembles built-in, deduped skills and custom commands in that order', async () => {

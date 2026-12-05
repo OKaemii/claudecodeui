@@ -502,6 +502,9 @@ export const api = {
       get(`/api/providers/${encodeURIComponent(provider)}/skills${query({ workspacePath })}`),
     saveSkills: (provider: string, payload: unknown) =>
       post(`/api/providers/${provider}/skills`, payload),
+    // The provider CLI's own slash commands (Claude Code's /compact, …).
+    nativeCommands: (provider: string) =>
+      get(`/api/providers/${encodeURIComponent(provider)}/native-commands`),
   },
 
   // Slash commands

@@ -908,13 +908,13 @@ export type ComposerMenuAnchor = {
   maxWidth: number;
 };
 
-/** One selectable slash command — built-in, user-defined or skill-backed — as listed in the chat composer's command menu and executed when the user picks it. */
+/** One selectable slash command — built-in, user-defined, skill-backed or the provider CLI's own (`native`) — as listed in the chat composer's command menu and executed when the user picks it. */
 export type SlashCommand = {
   name: string;
   description?: string;
   namespace?: string;
   path?: string;
-  type?: 'built-in' | 'custom' | 'skill' | string;
+  type?: 'built-in' | 'custom' | 'skill' | 'native' | string;
   metadata?: Record<string, unknown>;
   [key: string]: unknown;
 };

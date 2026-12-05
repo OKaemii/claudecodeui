@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 
 import { api } from '@/shared/api';
 import type { LLMProvider, Project, SlashCommand } from '@/shared/types';
@@ -17,6 +17,22 @@ type ProviderSkillsResponse = {
   success?: boolean;
   data?: {
     skills?: ProviderSkill[];
+  };
+};
+
+// One of the provider CLI's own commands as the server reports it: `name`
+// without the leading slash.
+type ProviderNativeCommand = {
+  name: string;
+  description?: string;
+  argumentHint?: string;
+  aliases?: string[];
+};
+
+type ProviderNativeCommandsResponse = {
+  success?: boolean;
+  data?: {
+    commands?: ProviderNativeCommand[];
   };
 };
 
@@ -64,14 +80,28 @@ const mapSkillToSlashCommand = (skill: ProviderSkill): SlashCommand => ({
   },
 });
 
+// Sent to the provider as typed, so they insert into the composer like skills.
+const mapNativeCommandToSlashCommand = (command: ProviderNativeCommand): SlashCommand => ({
+  name: `/${command.name}`,
+  description: command.description,
+  namespace: 'native',
+  type: 'native',
+  metadata: {
+    type: 'native',
+    argumentHint: command.argumentHint,
+    aliases: command.aliases,
+  },
+});
+
 /**
  * Used by the chat module (composer `/` menu) and the quick-settings-panel
- * module (Commands tab) to load the slash commands — built-in, provider skills
- * and custom — available to a project. Both surfaces must offer the same list,
- * so the fetch and mapping live here; ordering and filtering stay with the
- * consumer. Returns the list in built-in → skills → custom order. A consumer
- * that only shows the list sometimes passes `enabled: false` meanwhile so
- * project switches do not cost a second round-trip; re-enabling refetches.
+ * module (Commands tab) to load the slash commands — built-in, the provider
+ * CLI's own, provider skills and custom — available to a project. Both
+ * surfaces must offer the same list, so the fetch and mapping live here;
+ * ordering and filtering stay with the consumer. Returns the list in built-in
+ * → provider CLI → skills → custom order. A consumer that only shows the list
+ * sometimes passes `enabled: false` meanwhile so project switches do not cost
+ * a second round-trip; re-enabling refetches.
  */
 export function useProjectSlashCommands(
   selectedProject: Project | null,
@@ -87,6 +117,60 @@ export function useProjectSlashCommands(
   // Set when the request failed so a list can explain the emptiness; cleared
   // on the next successful fetch.
   const [error, setError] = useState(false);
+  // The provider CLI's own commands, fetched apart from the rest: the first
+  // fetch after a server start can take seconds (the server starts the CLI to
+  // ask it), and the other commands should not wait for it. They do not
+  // depend on the project, so only a provider change refetches them. A failed
+  // fetch leaves them out without marking the whole list as failed.
+  const [nativeCommands, setNativeCommands] = useState<ProviderNativeCommand[]>([]);
+
+  useEffect(() => {
+    if (!enabled) {
+      return undefined;
+    }
+
+    let cancelled = false;
+    const fetchNativeCommands = async () => {
+      try {
+        const response = await api.providers.nativeCommands(provider);
+        const data = response.ok
+          ? ((await response.json()) as ProviderNativeCommandsResponse)
+          : null;
+        if (!cancelled) {
+          setNativeCommands(data?.data?.commands || []);
+        }
+      } catch {
+        if (!cancelled) {
+          setNativeCommands([]);
+        }
+      }
+    };
+
+    fetchNativeCommands();
+    return () => {
+      cancelled = true;
+    };
+  }, [enabled, provider]);
+
+  const allCommands = useMemo(() => {
+    // Without a project there is nothing to send a command to.
+    if (nativeCommands.length === 0 || !selectedProject) {
+      return commands;
+    }
+    // CloudCLI's own commands and skills keep their names: a native command
+    // with the same name (Claude Code's /clear, /config, …) is left out, since
+    // the composer would run CloudCLI's one anyway.
+    const takenNames = new Set(commands.map((command) => command.name));
+    const nativeSlashCommands = nativeCommands
+      .map(mapNativeCommandToSlashCommand)
+      .filter((command) => !takenNames.has(command.name));
+    const builtInCount = commands.filter((command) => command.type === 'built-in').length;
+    return [
+      ...commands.slice(0, builtInCount),
+      ...nativeSlashCommands,
+      ...commands.slice(builtInCount),
+    ];
+  }, [commands, nativeCommands, selectedProject]);
 
   useEffect(() => {
     if (!enabled) {
@@ -153,5 +237,5 @@ export function useProjectSlashCommands(
     };
   }, [enabled, selectedProject, provider]);
 
-  return { commands, isLoading, error };
+  return { commands: allCommands, isLoading, error };
 }

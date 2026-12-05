@@ -1102,6 +1102,24 @@ export type ProviderSkillSource = {
 };
 
 // ---------------------------
+//----------------- PROVIDER NATIVE COMMAND TYPES ------------
+
+/**
+ * One of a provider CLI's own slash commands (Claude Code's `/compact`,
+ * `/context`, …), as the CLI itself reports them.
+ *
+ * CloudCLI does not run these: the composer sends `/<name> <args>` as an
+ * ordinary message and the CLI acts on it. `name` has no leading slash;
+ * `argumentHint` is the CLI's own hint text and may be empty.
+ */
+export type ProviderNativeCommand = {
+  name: string;
+  description: string;
+  argumentHint: string;
+  aliases: string[];
+};
+
+// ---------------------------
 //----------------- SHARED ERROR TYPES ------------
 /**
  * Optional metadata used when constructing application-level errors.
