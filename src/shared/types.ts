@@ -431,6 +431,9 @@ export type ChatMessage = {
   /** Set on the row that stands for a background task's completion report, with the status it reported. */
   isTaskNotification?: boolean;
   taskNotificationStatus?: string;
+  /** Set on a row Claude Code added itself (hook feedback, another agent's message); `content` is its label and `noticeBody` the full text, shown on expand. */
+  isNotice?: boolean;
+  noticeBody?: string;
   /** Stored memory this reply drew on, shown as a footnote beneath it. */
   memoryCitations?: MemoryCitation[];
   /** Lifecycle the provider reported for this tool call, when it reports one; otherwise the status is inferred from whether a result has arrived. */
@@ -767,7 +770,9 @@ type MessageKind =
   | 'session_created'
   | 'history_truncated'
   | 'task_notification'
-  | 'task_status';
+  | 'task_status'
+  /** A row the provider CLI added itself (hook feedback, another agent's message): `summary` is its label, `content` the full text. */
+  | 'notice';
 
 // ---------------------------
 

@@ -992,6 +992,58 @@ function isInternalContent(content: string): boolean {
   return INTERNAL_CONTENT_PREFIXES.some((prefix) => content.startsWith(prefix));
 }
 
+/** The line Claude Code puts before a Stop hook's blocking feedback. */
+const STOP_HOOK_FEEDBACK_PREFIX = 'Stop hook feedback:';
+
+/**
+ * Returns the label and body to show for a user-role row that Claude Code added
+ * itself, or null for a row that is the user's own message.
+ *
+ * Two kinds reach the transcript and the live stream as user rows:
+ * - a Stop hook's blocking feedback (`Stop hook feedback:\n<reason>`): live it
+ *   carries `isSynthetic`, stored it carries `isMeta` and `rowSource: "hook"`;
+ * - a message from another agent of this session, such as a background
+ *   subagent's hand-back: `origin.kind` is `peer` (stored as a `queued_command`
+ *   attachment when it arrives mid-turn). Other non-human origins
+ *   (`task-notification`, `auto-continuation`) keep their existing handling.
+ *
+ * The terminal CLI shows these as labelled notices ("Stop hook reported a
+ * problem" with the reason; "Message from @general-purpose", collapsed), and the
+ * VS Code extension never draws them as the user's message. Without this they
+ * render as the user's bubble, or as raw `<agent-message>` text.
+ */
+function readSyntheticNotice(text: string | null, originValue: unknown): { summary: string; body: string } | null {
+  const origin = readObjectRecord(originValue);
+  if (origin?.kind === 'peer') {
+    const sender = [origin.name, origin.from].find((value) => typeof value === 'string' && value) as string | undefined;
+    const report = [origin.handbackReportText, origin.body].find((value) => typeof value === 'string' && value) as string | undefined;
+    return {
+      summary: `Message from @${sender ?? 'agent'}`,
+      body: report ?? text ?? '',
+    };
+  }
+
+  if (text?.startsWith(STOP_HOOK_FEEDBACK_PREFIX)) {
+    return { summary: 'Stop hook feedback', body: text.slice(STOP_HOOK_FEEDBACK_PREFIX.length).trim() };
+  }
+
+  return null;
+}
+
+/** Joins the text of a user row's content, whether a string or content blocks. */
+function readUserRowText(content: unknown): string | null {
+  if (typeof content === 'string') {
+    return content;
+  }
+  if (!Array.isArray(content)) {
+    return null;
+  }
+  const texts = content
+    .filter((part: AnyRecord) => part?.type === 'text' && typeof part.text === 'string')
+    .map((part: AnyRecord) => part.text as string);
+  return texts.length > 0 ? texts.join('\n') : null;
+}
+
 /**
  * Claude wraps local slash-command metadata in lightweight XML-like tags inside
  * a plain string payload. We intentionally parse only the small tag surface we
@@ -1072,6 +1124,33 @@ const readOptionalString = (value: unknown): string | undefined =>
 const readAssistantModel = (value: unknown): string | undefined => {
   const model = readOptionalString(value)?.trim();
   return model && !isPlaceholderProviderModel(model) ? model : undefined;
+};
+
+/**
+ * Claude Code's filler reply: an assistant row it writes itself, stamped
+ * `<synthetic>`, whose only text is "No response requested.". It adds one
+ * when a conversation is resumed after its last turn ended without a reply
+ * (the user stopped it, or the process died mid-tool-call), only so the
+ * transcript alternates user/assistant. Claude Code 2.1.332 treats that text
+ * as no content; drawn as a reply it reads as Claude refusing to answer.
+ * An API-error row with the same text is a real notice and is kept.
+ */
+const NO_RESPONSE_PLACEHOLDER_TEXT = 'No response requested.';
+
+const isNoResponsePlaceholderRow = (value: unknown): boolean => {
+  const row = readObjectRecord(value);
+  const message = readObjectRecord(row?.message);
+  if (row?.type !== 'assistant' || row.isApiErrorMessage === true || message?.model !== '<synthetic>') {
+    return false;
+  }
+  const content = message.content;
+  if (typeof content === 'string') {
+    return content === NO_RESPONSE_PLACEHOLDER_TEXT;
+  }
+  return Array.isArray(content)
+    && content.length === 1
+    && readObjectRecord(content[0])?.type === 'text'
+    && readObjectRecord(content[0])?.text === NO_RESPONSE_PLACEHOLDER_TEXT;
 };
 
 /** The CLI's `{total_tokens, tool_uses, duration_ms}` in the app's spelling. */
@@ -1241,6 +1320,9 @@ export class ClaudeSessionsProvider implements IProviderSessions {
    * of them would show up as a message the user silently cannot edit.
    */
   normalizeMessage(rawMessage: unknown, sessionId: string | null): NormalizedMessage[] {
+    if (isNoResponsePlaceholderRow(rawMessage)) {
+      return [];
+    }
     const messages = this.normalizeMessageRows(rawMessage, sessionId);
     // Show the text that was pasted, not the wrapper tags Claude Code stores it in.
     for (const message of messages) {
@@ -1263,6 +1345,24 @@ export class ClaudeSessionsProvider implements IProviderSessions {
     }
 
     return messages;
+  }
+
+  /** A `notice` row: a short label with the full text kept for expanding. */
+  private createNoticeMessage(
+    id: string,
+    sessionId: string | null,
+    timestamp: string,
+    notice: { summary: string; body: string },
+  ): NormalizedMessage {
+    return createNormalizedMessage({
+      id,
+      sessionId,
+      timestamp,
+      provider: PROVIDER,
+      kind: 'notice',
+      summary: notice.summary,
+      content: notice.body,
+    });
   }
 
   private normalizeMessageRows(rawMessage: unknown, sessionId: string | null): NormalizedMessage[] {
@@ -1293,6 +1393,14 @@ export class ClaudeSessionsProvider implements IProviderSessions {
       const attachment = readObjectRecord(raw.attachment);
       const commandMode = attachment?.commandMode ?? 'prompt';
       if (attachment?.type === 'queued_command' && commandMode === 'prompt' && attachment.prompt) {
+        // An agent's hand-back arrives the same way, but it is not the user's.
+        const notice = readSyntheticNotice(
+          typeof attachment.prompt === 'string' ? attachment.prompt : null,
+          attachment.origin,
+        );
+        if (notice) {
+          return [this.createNoticeMessage(baseId, sessionId, ts, notice)];
+        }
         return this.normalizeMessageRows({
           type: 'user',
           uuid: typeof attachment.source_uuid === 'string' && attachment.source_uuid ? attachment.source_uuid : baseId,
@@ -1380,6 +1488,15 @@ export class ClaudeSessionsProvider implements IProviderSessions {
       }
 
       return [];
+    }
+
+    // Rows Claude Code added itself (live: `isSynthetic`; stored: `isMeta`) that
+    // the terminal shows as notices. Other such rows keep their old handling.
+    if (raw.message?.role === 'user' && raw.message?.content && (raw.isSynthetic === true || raw.isMeta === true)) {
+      const notice = readSyntheticNotice(readUserRowText(raw.message.content), raw.origin);
+      if (notice) {
+        return [this.createNoticeMessage(baseId, sessionId, ts, notice)];
+      }
     }
 
     if (raw.message?.role === 'user' && raw.message?.content && raw.isMeta !== true) {

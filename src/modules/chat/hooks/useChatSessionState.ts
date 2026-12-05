@@ -183,6 +183,14 @@ function chatMessageToNormalized(
   if (msg.isThinking) {
     return { ...base, kind: 'thinking', content: msg.content || '' } as NormalizedMessage;
   }
+  if (msg.isNotice) {
+    return {
+      ...base,
+      kind: 'notice',
+      summary: msg.content || '',
+      content: msg.noticeBody || '',
+    } as NormalizedMessage;
+  }
   if (msg.isTaskNotification) {
     return {
       ...base,

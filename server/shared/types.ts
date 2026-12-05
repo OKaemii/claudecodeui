@@ -320,7 +320,9 @@ export type MessageKind =
   | 'session_created'
   | 'history_truncated'
   | 'task_notification'
-  | 'task_status';
+  | 'task_status'
+  /** A row the provider CLI added itself (hook feedback, another agent's message): `summary` is its label, `content` the full text. */
+  | 'notice';
 
 /**
  * Event kinds added by the chat gateway layer on top of provider message kinds.

@@ -296,6 +296,22 @@ const MessageComponent = memo(({ message, prevMessage, createDiff, onFileOpen, s
             </details>
           )}
         </div>
+      ) : message.isNotice ? (
+        /* Hook feedback or another agent's message: a label, full text on expand */
+        <div className="w-full">
+          <details className="py-0.5">
+            <summary className="cursor-pointer text-xs text-gray-500 hover:text-foreground dark:text-gray-400">
+              {message.content}
+            </summary>
+            {message.noticeBody && (
+              <div className="ml-3.5 mt-1">
+                <Markdown className="prose prose-sm prose-gray max-w-none dark:prose-invert">
+                  {message.noticeBody}
+                </Markdown>
+              </div>
+            )}
+          </details>
+        </div>
       ) : message.isTaskNotification ? (
         /* Compact task notification on the left */
         <div className="w-full">

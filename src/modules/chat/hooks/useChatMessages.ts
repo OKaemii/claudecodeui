@@ -545,6 +545,19 @@ export function normalizedToChatMessages(messages: NormalizedMessage[]): ChatMes
         });
         break;
 
+      case 'notice':
+        // Hook feedback or another agent's message: Claude Code added it, the
+        // user did not type it, so it draws as a labelled row, not a bubble.
+        converted.push({
+          type: 'assistant',
+          content: msg.summary || 'Notice',
+          noticeBody: msg.content || '',
+          timestamp: msg.timestamp,
+          isNotice: true,
+          ...sharedMetadata,
+        });
+        break;
+
       case 'task_notification':
         converted.push({
           type: 'assistant',
