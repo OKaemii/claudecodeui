@@ -17,7 +17,7 @@ import { promises as fs } from 'fs';
 import os from 'os';
 import path from 'path';
 
-import { query } from '@anthropic-ai/claude-agent-sdk';
+import { query, resolveSettings } from '@anthropic-ai/claude-agent-sdk';
 import type { ElicitationRequest, ElicitationResult, SDKUserMessage } from '@anthropic-ai/claude-agent-sdk';
 
 import {
@@ -159,7 +159,10 @@ const abortedSessionIds = new Set<string>();
 // entry, the abort flag, and all client-facing events belong to the new run.
 const supersededInstances = new WeakSet<ClaudeQuery>();
 
-const TOOL_APPROVAL_TIMEOUT_MS = parseInt(process.env.CLAUDE_TOOL_APPROVAL_TIMEOUT_MS ?? '', 10) || 55000;
+// 0 = a permission prompt waits for the user, as the terminal CLI's does. A
+// timeout denied the tool behind the user's back after 55 s; set
+// CLAUDE_TOOL_APPROVAL_TIMEOUT_MS to bring one back.
+const TOOL_APPROVAL_TIMEOUT_MS = parseInt(process.env.CLAUDE_TOOL_APPROVAL_TIMEOUT_MS ?? '', 10) || 0;
 
 // How long background work is allowed to keep running after a turn ends. This drives
 // two halves of the same behaviour:
@@ -398,6 +401,19 @@ export function buildClaudeSdkEnv(hostEnv: NodeJS.ProcessEnv = process.env): Nod
     ...hostEnv,
     CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS: String(BG_WAIT_CEILING_MS),
   };
+}
+
+/**
+ * The user's effective `showThinkingSummaries` (user, project and local
+ * settings, as the terminal reads them). False when unset or unreadable.
+ */
+async function readShowThinkingSummaries(cwd: string): Promise<boolean> {
+  try {
+    const resolved = await resolveSettings({ cwd, settingSources: ['project', 'user', 'local'] });
+    return resolved.effective.showThinkingSummaries === true;
+  } catch {
+    return false;
+  }
 }
 
 export function mapCliOptionsToSDK(options: AnyRecord = {}) {
@@ -1053,6 +1069,12 @@ async function buildPromptMessages(command: string, images: unknown, files: unkn
       content
     },
     parent_tool_use_id: null,
+    // Everything built here is what the user typed. The SDK requires a host
+    // wrapping keyboard input to say so: without an origin the CLI treats the
+    // message as unattributed, unlike the terminal, which stamps its typed
+    // prompts human. A steered message without it reached the model as a
+    // separate system message instead of beside the tool result.
+    origin: { kind: 'human' },
     timestamp: new Date().toISOString()
   }];
 }
@@ -1398,6 +1420,13 @@ async function queryClaudeSDK(
     // whether — Claude actually took it in; the run loop below drops every
     // other echo, so nothing else changes on screen.
     sdkOptions.extraArgs = { ...(sdkOptions.extraArgs || {}), 'replay-user-messages': null };
+
+    // In the terminal, Claude Code asks for thinking summaries when the user's
+    // `showThinkingSummaries` setting is on; started by an app it skips that
+    // setting and the thinking comes back empty. Ask for them the same way.
+    if (await readShowThinkingSummaries(options.cwd || process.cwd())) {
+      sdkOptions.extraArgs['thinking-display'] = 'summarized';
+    }
 
     // Every turn uses streaming input so stdin stays open past the turn's
     // `result`. The message list is reusable, but each query attempt needs its

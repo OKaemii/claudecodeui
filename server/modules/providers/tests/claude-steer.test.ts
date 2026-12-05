@@ -140,7 +140,10 @@ const userTexts = (sent: NormalizedMessage[]) => sent.filter((message) => messag
 
 test('the run asks the CLI to echo what it reads from stdin', async () => {
   await withRun(async ({ script }) => {
-    assert.deepEqual(script.options()?.extraArgs, { 'replay-user-messages': null });
+    // Only the echo flag matters here; `thinking-display` joins it when the
+    // machine's own settings ask for thinking summaries.
+    assert.ok(script.options()?.extraArgs && 'replay-user-messages' in script.options()!.extraArgs);
+    assert.equal(script.options()?.extraArgs?.['replay-user-messages'], null);
     script.emit(init());
     script.emit(result());
   });
@@ -159,6 +162,8 @@ test('a steered message is written into the running turn and shown when Claude r
     assert.equal(written.priority, 'next', 'read at the next tool-call boundary, not after the turn');
     assert.equal(written.uuid, STEER_ID);
     assert.deepEqual(written.message, { role: 'user', content: 'skip the rest' });
+    assert.deepEqual(script.stdin[0].origin, { kind: 'human' }, 'the turn\'s prompt is marked as typed by the user');
+    assert.deepEqual(written.origin, { kind: 'human' }, 'a steered message is marked as typed by the user, as the terminal does');
     assert.equal(userTexts(sent).length, 0, 'nothing is shown before Claude reads it');
 
     // The CLI reads it after the next tool call and echoes it.
