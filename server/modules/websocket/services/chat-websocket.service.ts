@@ -14,6 +14,7 @@ import {
   sideQuestionsService,
 } from '@/modules/providers/index.js';
 import { chatRunRegistry } from '@/modules/websocket/services/chat-run-registry.service.js';
+import { continuedEvent } from '@/handover-turns.js';
 import { connectedClients, WS_OPEN_STATE } from '@/modules/websocket/services/websocket-state.service.js';
 import {
   getGlobalImageAssetsDir,
@@ -871,6 +872,11 @@ function handleChatSubscribe(
       pendingPermissions,
       timestamp: new Date().toISOString(),
     });
+
+    const carriedOn = continuedEvent(sessionId);
+    if (carriedOn) {
+      sendJson(ws, carriedOn);
+    }
 
     // Replay only for RUNNING runs, strictly after the ack. Completed runs
     // are fully persisted to the provider transcript and served over REST —

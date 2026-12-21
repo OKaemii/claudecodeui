@@ -339,6 +339,8 @@ export type GatewayEventKind =
   | 'loading_progress'
   | 'protocol_error'
   | 'side_question'
+  /** A chat handed over by itself: `nextSessionId` carries it on (server/handover.ts). */
+  | 'session_continued'
   | 'scheduled_messages_changed';
 
 /**

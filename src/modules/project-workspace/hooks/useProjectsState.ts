@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { NavigateFunction } from 'react-router-dom';
 
 import { api } from '@/shared/api';
+import { followsOnce } from '@/shared/continuedSessions';
 import { setProjectsForSpokenNames } from '@/shared/spokenSessionNames';
 import type { ServerEvent,
   AppTab,
@@ -780,6 +781,13 @@ export function useProjectsState({
         ? event.sessionId
         : null;
       const viewedSessionId = selectedSessionRef.current?.id ?? sessionId ?? null;
+
+      if (event.kind === 'session_continued') {
+        if (eventSessionId && eventSessionId === viewedSessionId && followsOnce(eventSessionId)) {
+          navigate(`/session/${String(event.nextSessionId)}`);
+        }
+        return;
+      }
 
       if (
         eventSessionId

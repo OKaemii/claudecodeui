@@ -20,6 +20,7 @@ import { chatRunRegistry, createWebSocketServer } from '@/modules/websocket/inde
 import { getConnectableHost } from '../shared/networkHosts.js';
 
 import { createDoor, listenAlso, readExtraAddresses } from './door.js';
+import { watchHandovers } from './handover.js';
 import { createGitModule } from './modules/git/index.js';
 import {
     authenticateToken,
@@ -422,6 +423,7 @@ async function startServer() {
             // Sends anything that came due while the server was not running,
             // then keeps polling.
             initializeScheduledMessageDispatcher(providerRuntimeService);
+            watchHandovers();
 
             // Start server-side plugin processes for enabled plugins
             startEnabledPluginServers().catch(err => {

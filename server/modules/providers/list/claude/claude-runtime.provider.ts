@@ -44,6 +44,7 @@ import {
   rememberClaudeContextWindow
 } from '@/modules/providers/services/provider-token-usage.service.js';
 import { createCompleteMessage, createNormalizedMessage, errorMessage } from '@/shared/utils.js';
+import { handoverEnvironment, reportContext } from '@/handover-turns.js';
 import type {
   AnyRecord,
   BackgroundTaskSummary,
@@ -1409,6 +1410,7 @@ async function queryClaudeSDK(
       model: resolvedModel || options.model,
       effortModels,
     });
+    sdkOptions.env = { ...sdkOptions.env, ...handoverEnvironment(sessionId, options) };
 
     const mcpServers = await loadMcpConfig(options.cwd);
     if (mcpServers) {
@@ -1948,6 +1950,7 @@ async function queryClaudeSDK(
           assistantBudgetSent = true;
         }
         lastSentTokenBudget = tokenBudgetData;
+        reportContext(message.session_id || capturedSessionId, mainThreadModel, tokenBudgetData.used, reportedContextWindow);
         ws.send(createNormalizedMessage({ kind: 'status', text: 'token_budget', tokenBudget: tokenBudgetData, sessionId: capturedSessionId || sessionId || null, provider: 'claude' }));
       }
 
