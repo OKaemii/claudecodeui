@@ -1,0 +1,60 @@
+/* Written by `desk web colours` in graphite-warp. Change desk/tokens.py there, not this file. */
+:root {
+  --background: 42.9 28.0% 95.1%;
+  --foreground: 205.7 12.3% 11.2%;
+  --card: 0 0% 100.0%;
+  --card-foreground: 205.7 12.3% 11.2%;
+  --popover: 0 0% 100.0%;
+  --popover-foreground: 205.7 12.3% 11.2%;
+  --primary: 173.3 86.1% 22.5%;
+  --primary-foreground: 0 0% 100.0%;
+  --secondary: 42.0 20.8% 90.6%;
+  --secondary-foreground: 205.7 12.3% 11.2%;
+  --muted: 42.0 20.8% 90.6%;
+  --muted-foreground: 202.5 9.6% 32.5%;
+  --accent: 42.0 20.8% 90.6%;
+  --accent-foreground: 205.7 12.3% 11.2%;
+  --destructive: 354.1 59.5% 43.5%;
+  --destructive-foreground: 0 0% 100.0%;
+  --border: 135.0 5.4% 85.5%;
+  --input: 144.0 4.9% 79.8%;
+  --ring: 214.4 78.6% 40.4%;
+  --nav-glass-bg: 0 0% 100.0% / 0.62;
+  --nav-tab-glow: 173.3 86.1% 22.5% / 0.18;
+  --nav-tab-ring: 173.3 86.1% 22.5% / 0.14;
+  --nav-divider-color: 144.0 4.9% 79.8% / 0.5;
+  --nav-input-bg: 42.0 20.8% 90.6% / 0.6;
+  --nav-input-focus-ring: 214.4 78.6% 40.4% / 0.3;
+  --nav-float-ring: 144.0 4.9% 79.8% / 0.4;
+}
+.dark {
+  --background: 210.0 10.5% 7.5%;
+  --foreground: 45.0 26.7% 94.1%;
+  --card: 210.0 10.0% 11.8%;
+  --card-foreground: 45.0 26.7% 94.1%;
+  --popover: 210.0 10.0% 11.8%;
+  --popover-foreground: 45.0 26.7% 94.1%;
+  --primary: 164.3 57.5% 64.9%;
+  --primary-foreground: 164.5 63.3% 9.6%;
+  --secondary: 210.0 9.3% 16.9%;
+  --secondary-foreground: 45.0 26.7% 94.1%;
+  --muted: 210.0 9.3% 16.9%;
+  --muted-foreground: 200.0 8.0% 63.3%;
+  --accent: 210.0 9.3% 16.9%;
+  --accent-foreground: 45.0 26.7% 94.1%;
+  --destructive: 353.4 100.0% 80.4%;
+  --destructive-foreground: 164.5 63.3% 9.6%;
+  --border: 210.0 9.3% 16.9%;
+  --input: 203.1 10.1% 25.3%;
+  --ring: 216.5 100.0% 78.4%;
+  --nav-glass-bg: 210.0 10.0% 11.8% / 0.62;
+  --nav-tab-glow: 164.3 57.5% 64.9% / 0.18;
+  --nav-tab-ring: 164.3 57.5% 64.9% / 0.14;
+  --nav-divider-color: 203.1 10.1% 25.3% / 0.5;
+  --nav-input-bg: 210.0 9.3% 16.9% / 0.6;
+  --nav-input-focus-ring: 216.5 100.0% 78.4% / 0.3;
+  --nav-float-ring: 203.1 10.1% 25.3% / 0.4;
+}
+:root {
+  --chat-font-family: Inter, -apple-system, BlinkMacSystemFont, sans-serif;
+}

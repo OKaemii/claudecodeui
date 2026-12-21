@@ -1,3 +1,5 @@
+import graphite from './graphite.tailwind.js'
+
 /** @type {import('tailwindcss').Config} */
 export default {
   darkMode: ["class"],
@@ -22,6 +24,7 @@ export default {
         chat: ['var(--chat-font-family, Merriweather)', 'Georgia', 'Cambria', '"Times New Roman"', 'serif'],
       },
       colors: {
+        ...graphite,
         border: "hsl(var(--border))",
         input: "hsl(var(--input))",
         ring: "hsl(var(--ring))",
