@@ -30,6 +30,10 @@ export const compareVersions = (v1: string, v2: string) => {
 };
 
 
+// This is our own branch: `desk web update` moves it to a new release after the tests pass, and the app's
+// update button would replace it. So the page never asks GitHub.
+const ASKS_GITHUB = false;
+
 export const useVersionCheck = (owner: string, repo: string) => {
   const [updateAvailable, setUpdateAvailable] = useState(false);
   const [latestVersion, setLatestVersion] = useState<string | null>(null);
@@ -63,6 +67,7 @@ export const useVersionCheck = (owner: string, repo: string) => {
   }, []);
 
   useEffect(() => {
+    if (!ASKS_GITHUB) return undefined;
     const checkVersion = async () => {
       try {
         const response = await fetch(`https://api.github.com/repos/${owner}/${repo}/releases/latest`);

@@ -11,13 +11,8 @@ type CachedStars = {
 
 export const useGitHubStars = (owner: string, repo: string) => {
   const [starCount, setStarCount] = useState<number | null>(null);
-  const [isDismissed, setIsDismissed] = useState(() => {
-    try {
-      return localStorage.getItem(DISMISS_KEY) === 'true';
-    } catch {
-      return false;
-    }
-  });
+  // Always dismissed on our branch, so the page never asks GitHub.
+  const [isDismissed, setIsDismissed] = useState(true);
 
   useEffect(() => {
     if (isDismissed) return;
