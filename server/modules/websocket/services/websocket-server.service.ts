@@ -1,4 +1,4 @@
-import type { Server as HttpServer } from 'node:http';
+import type { IncomingHttpHeaders, Server as HttpServer } from 'node:http';
 
 import { WebSocket, WebSocketServer, type VerifyClientCallbackSync } from 'ws';
 
@@ -10,6 +10,7 @@ import { handleDesktopNotificationsConnection } from '@/modules/notifications/in
 import type { AuthenticatedWebSocketRequest } from '@/shared/types.js';
 
 type WebSocketServerDependencies = {
+  isOwnRequest: (headers: IncomingHttpHeaders) => boolean;
   verifyClient: Parameters<typeof verifyWebSocketClient>[1];
   chat: Parameters<typeof handleChatConnection>[2];
   shell: Parameters<typeof handleShellConnection>[1];
@@ -88,7 +89,7 @@ export function createWebSocketServer(
     server,
     verifyClient: ((
       info: Parameters<VerifyClientCallbackSync<AuthenticatedWebSocketRequest>>[0]
-    ) => verifyWebSocketClient(info, dependencies.verifyClient)),
+    ) => dependencies.isOwnRequest(info.req.headers) && verifyWebSocketClient(info, dependencies.verifyClient)),
   });
 
   wss.on('connection', (ws, request) => {

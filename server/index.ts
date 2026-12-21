@@ -7,7 +7,6 @@ import os from 'os';
 import http from 'http';
 
 import express, { type NextFunction, type Request, type Response } from 'express';
-import cors from 'cors';
 
 import { AppError, findApplicationRoot, getModuleDirectory, IS_PLATFORM, terminalTextStyles } from '@/shared/utils.js';
 import {
@@ -20,6 +19,7 @@ import { chatRunRegistry, createWebSocketServer } from '@/modules/websocket/inde
 
 import { getConnectableHost } from '../shared/networkHosts.js';
 
+import { createDoor, listenAlso, readExtraAddresses } from './door.js';
 import { createGitModule } from './modules/git/index.js';
 import {
     authenticateToken,
@@ -83,6 +83,8 @@ const systemRoutes = createSystemModule({
 console.log('SERVER_PORT from env:', process.env.SERVER_PORT);
 
 const app = express();
+const EXTRA_ADDRESSES = readExtraAddresses();
+const door = createDoor([...EXTRA_ADDRESSES, ...(process.env.ALLOWED_HOSTS ?? '').split(',').filter(Boolean)]);
 const server = http.createServer(app);
 const queryClaude = providerRuntimeService.getRunner('claude');
 const queryCursor = providerRuntimeService.getRunner('cursor');
@@ -105,6 +107,7 @@ const agentRoutes = createAgentModule({
 chatRunRegistry.setRetentionGuard((sessionId) => providerRuntimeService.hasBackgroundWork(sessionId));
 
 createWebSocketServer(server, {
+    isOwnRequest: door.isOwnRequest,
     verifyClient: {
         isPlatform: IS_PLATFORM,
         authenticateWebSocket,
@@ -125,7 +128,7 @@ createWebSocketServer(server, {
     getPluginPort,
 });
 
-app.use(cors({ exposedHeaders: ['X-Refreshed-Token', 'X-Auth-Error'] }));
+app.use(door.ownRequestsOnly);
 
 function createBodyParsers(limit: string) {
     return [
@@ -164,6 +167,8 @@ app.get('/health', (req, res) => {
 app.use('/api', validateApiKey);
 
 // Authentication routes (public)
+app.post('/api/auth/register', door.thisMachineOnly);
+app.post('/api/auth/login', door.limitTries);
 app.use('/api/auth', parsePublicBody, authRoutes);
 
 // File Tree API Routes (protected)
@@ -383,6 +388,7 @@ async function startServer() {
 
         console.log(`${terminalTextStyles.info('[INFO]')} To run in development mode with hot-module replacement, go to http://${DISPLAY_HOST}:${VITE_PORT}`);
    
+        listenAlso(server, app, EXTRA_ADDRESSES, SERVER_PORT);
         server.listen(SERVER_PORT, HOST, async () => {
             const appInstallPath = APP_ROOT;
             await writeLocalServerMarker().catch((error) => {
