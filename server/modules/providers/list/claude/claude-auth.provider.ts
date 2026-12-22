@@ -2,6 +2,7 @@ import { readFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 
+import { readKeychainLogin } from '@/modules/providers/list/claude/claude-keychain.js';
 import { resolveClaudeCodeExecutablePath } from '@/shared/claude-cli-path.js';
 import type { IProviderAuth } from '@/shared/interfaces.js';
 import type {
@@ -300,6 +301,10 @@ export class ClaudeProviderAuth implements IProviderAuth {
       let errorMessage = 'Unable to read Claude credentials. Run claude /login again.';
 
       if (hasErrorCode(error, 'ENOENT')) {
+        const login = await readKeychainLogin();
+        if (login) {
+          return { authenticated: true, email: login.email, method: 'keychain' };
+        }
         errorMessage = missingCredentialsError;
       } else if (error instanceof SyntaxError) {
         errorMessage = 'Claude credentials are unreadable. Run claude /login again.';
